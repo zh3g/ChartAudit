@@ -38,7 +38,7 @@ def read_chart_direct(image_bytes: bytes, *, chart_id="chart", provider_id=None)
               '"ticks":[{"coordinate":归一化数值轴坐标,"value":印刷刻度}]},"points":[{"category":"横轴类别",'
               '"series":"系列名","unit":"单位","value_source":"printed 或 axis_position 或 unknown",'
               '"confidence":0到1或null,"value":直接印出的数字或null,"position":{"x":横坐标,"y":纵坐标}}]}。'
-              "每个可见点一项，不确定就填 unknown。")
+              "柱状图每根柱只报告一次柱顶，忽略叠加的散点、误差棒和显著性标记。折线图每个标记只报告一次，类别仅填横轴刻度，系列按图例。刻度和坐标使用JSON数字。不确定就填 unknown。")
     response = ai.chat(provider, key, [{"role": "user", "content": [
         {"type": "text", "text": prompt}, ai.image_part(_safe_image_png(image_bytes))]}],
         max_tokens=8000, timeout=180, compact=True)
@@ -53,6 +53,12 @@ def read_chart_direct(image_bytes: bytes, *, chart_id="chart", provider_id=None)
         data = ai.model_object(raw)
         if not isinstance(data, dict) or not isinstance(data.get("chart_type"), str) or not isinstance(data.get("points"), list) or len(data["points"]) > MAX_POINTS:
             raise ValueError("JSON结构无效")
+        from .general_geometry import refine_plot
+        try:
+            refine_plot(image_bytes, data)
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+            # Incomplete model geometry still goes through ordinary validation.
+            pass
         for point in data["points"]:
             if isinstance(point, dict) and _finite(point.get("category")):
                 point["category"] = str(point["category"])

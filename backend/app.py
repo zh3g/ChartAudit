@@ -1376,6 +1376,62 @@ def _register_routes(app):
             app.logger.exception('pie chart reading failed')
             return _error('饼图读取失败，请检查图片和模型配置', 422)
 
+    @app.post("/api/chart-upload/general/pie-multi-read")
+    def chart_general_pie_multi_read():
+        """一张裁剪图里并排/上下叠着多张饼图时逐张读取并合并。
+
+        单张饼图时行为与 /general/pie-read 一致，只是多返回 pies 元信息。
+        """
+        from .general_chart_reader import chart_points_csv
+        from .pie_multi import read_multi_pie
+        from .vlm_chart_reader import VLMChartReaderError
+        try:
+            uploaded = request.files.get('file')
+            if not uploaded or not uploaded.filename:
+                return _error('请上传图表图片', 400)
+            candidate = json.loads(request.form.get('candidate') or 'null')
+            source_bytes = uploaded.read()
+            crop, provenance = _crop_chart_candidate(source_bytes, _safe_name(uploaded.filename, 'figure.png'), candidate)
+            enhanced, enhancement, _ = _enhance_crop_artifacts(
+                crop, provenance['crop_artifact'],
+                source_pdf=source_bytes if provenance['pdf_page'] is not None else None,
+                pdf_page=provenance['pdf_page'], crop_box=provenance['crop_pixel_box'],
+                page_image_size=provenance['original_size'])
+            data = read_multi_pie(enhanced, chart_id=str(candidate.get('id', 'chart')),
+                                  provider_id=request.form.get('provider_id'))
+            return jsonify({'chart': data, 'chart_csv': chart_points_csv(data),
+                            'crop_size': provenance['crop_size'], 'enhancement': enhancement})
+        except VLMChartReaderError as exc:
+            return jsonify({'error': str(exc), 'code': exc.code}), 422
+        except (ValueError, TypeError, KeyError) as exc:
+            return _error(str(exc), 422)
+        except Exception:
+            app.logger.exception('multi pie chart reading failed')
+            return _error('饼图读取失败，请检查图片和模型配置', 422)
+
+    @app.post("/api/chart-upload/general/auto-compare")
+    def chart_general_auto_compare():
+        """Deterministic label-based alignment used by the one-piece page."""
+        from .auto_align import auto_compare
+        try:
+            source = request.files.get('source')
+            if not source:
+                return _error('请上传 XLSX/CSV 源表', 400)
+            chart = json.loads(request.form.get('chart') or '{}')
+            tolerance = float(request.form.get('tolerance', '0.05'))
+            if not 0 <= tolerance <= 1e9:
+                raise ValueError('误差范围无效')
+            return jsonify(auto_compare(
+                source.read(), source.filename, chart, tolerance,
+                panel_label=request.form.get('panel_label', ''),
+                repeat_policy=request.form.get('repeat_policy', 'mean'),
+            ))
+        except (ValueError, TypeError, KeyError) as exc:
+            return _error(str(exc), 422)
+        except Exception:
+            app.logger.exception('auto compare failed')
+            return _error('源表自动对齐失败，请检查工作表和列', 422)
+
     @app.post("/api/chart-upload/general/source-proposal")
     def chart_general_source_proposal():
         from .general_chart_workflow import propose_source_mapping
@@ -1483,12 +1539,13 @@ def _register_routes(app):
     @app.post("/api/chart-upload/general/pie-proposal")
     def chart_general_pie_proposal():
         from .pie_aggregation import propose_aggregation_rule
+        from .source_adapter import normalize_source
         try:
             source = request.files.get('source')
             if not source:
-                return _error('请上传 XLSX 源表', 400)
+                return _error('请上传 XLSX/CSV 源表', 400)
             chart = json.loads(request.form.get('chart') or '{}')
-            return jsonify(propose_aggregation_rule(source.read(), chart, selected_sheet=request.form.get('sheet') or None))
+            return jsonify(propose_aggregation_rule(normalize_source(source.read(), source.filename)[0], chart, selected_sheet=request.form.get('sheet') or None))
         except (ValueError, TypeError, KeyError) as exc:
             return _error(str(exc), 422)
         except Exception:
@@ -1499,14 +1556,15 @@ def _register_routes(app):
     def chart_general_pie_compare():
         from .pie_aggregation import (aggregate_pie_source, comparison_csv,
                                       compare_pie, source_rows_csv)
+        from .source_adapter import normalize_source
         try:
             source = request.files.get('source')
             if not source:
-                return _error('请上传 XLSX 源表', 400)
+                return _error('请上传 XLSX/CSV 源表', 400)
             chart = json.loads(request.form.get('chart') or '{}')
             rule = json.loads(request.form.get('rule') or '{}')
             tolerance = float(request.form.get('tolerance', '1.0'))
-            rows = aggregate_pie_source(source.read(), rule)
+            rows = aggregate_pie_source(normalize_source(source.read(), source.filename)[0], rule)
             comparison = compare_pie(chart, rows, tolerance)
             return jsonify({
                 'source_csv': source_rows_csv(rows),
