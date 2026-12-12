@@ -11,6 +11,7 @@ Supported table shapes
 """
 from __future__ import annotations
 
+import csv
 import io
 import math
 import re
@@ -74,11 +75,13 @@ def _as_number(value):
     return number if math.isfinite(number) else None
 
 
-def _load_grid(blob):
+def _load_grid(blob, sheet=""):
     wb = load_workbook(io.BytesIO(blob), read_only=True, data_only=True)
     grids = []
     try:
         for ws in wb.worksheets:
+            if sheet and ws.title != sheet:
+                continue
             max_row = min(ws.max_row or 0, MAX_ROWS)
             max_col = min(ws.max_column or 0, MAX_COLS)
             if max_row < 2 or max_col < 2:
@@ -552,7 +555,15 @@ def _condition_map(grids, panel, points, use_series):
     return options[0] if options else None
 
 
-def auto_compare(blob, filename, chart, tolerance=0.05, panel_label="", repeat_policy="mean"):
+def _csv_rows(header, rows):
+    stream = io.StringIO(newline="")
+    writer = csv.writer(stream, lineterminator="\n")
+    writer.writerow(header)
+    writer.writerows(rows)
+    return stream.getvalue()
+
+
+def auto_compare(blob, filename, chart, tolerance=0.05, panel_label="", repeat_policy="mean", sheet=""):
     """Align chart points to a source table and compute absolute/relative errors."""
     from .source_adapter import normalize_source
 
@@ -565,7 +576,9 @@ def auto_compare(blob, filename, chart, tolerance=0.05, panel_label="", repeat_p
     xlsx, _ = normalize_source(blob, filename)
     if not xlsx:
         raise ValueError("源表为空")
-    grids = _load_grid(xlsx)
+    grids = _load_grid(xlsx, sheet)
+    if sheet and not grids:
+        raise ValueError("指定的工作表不存在或没有可比较的数据")
 
     chart_categories = {_norm(p.get("category")) for p in points if _norm(p.get("category"))}
     chart_series = {_norm(p.get("series")) for p in points}
@@ -597,6 +610,21 @@ def auto_compare(blob, filename, chart, tolerance=0.05, panel_label="", repeat_p
             data_rows = rows[header_idx + 1:]
             if not data_rows:
                 continue
+            # A matrix can use the image x labels as column headers and
+            # the image series as row labels. Match labels without using values.
+            if use_series and chart_categories.intersection(map(_norm, header)):
+                sc, _ = _best_category_column(header, data_rows, chart_series)
+                if sc is not None:
+                    cols = [c for c, label in enumerate(header)
+                            if c != sc and _norm(label) in chart_categories and _column_is_numeric(data_rows, c)]
+                    transposed = {(_norm(header[c]), _norm(r[sc])): _as_number(r[c])
+                                  for r in data_rows if _norm(r[sc]) in chart_series
+                                  for c in cols if _as_number(r[c]) is not None}
+                    hits = _score(transposed, points, True)
+                    if hits and (best is None or hits > best[0]):
+                        best = (hits, transposed, {"sheet": sheet_name, "header_row": header_idx + 1,
+                                "category_column": None, "series_column": sc, "value_column": cols[0],
+                                "value_columns": cols, "mode": "matrix"})
             cat_col, cat_score = _best_category_column(header, data_rows, chart_categories)
             if cat_col is None or cat_score == 0:
                 continue
@@ -667,6 +695,10 @@ def auto_compare(blob, filename, chart, tolerance=0.05, panel_label="", repeat_p
         raise ValueError("无法在源表中定位与图上类别对应的数据列")
 
     hits, mapping, meta = best
+    # Export all keys in the selected source block, including unmatched categories.
+    source_csv = _csv_rows(("category", "series", "value", "sheet"),
+                           ((cat, series, value, meta["sheet"])
+                            for (cat, series), value in mapping.items()))
     # Reading error on a chart is bounded by pixel resolution, so a purely
     # relative tolerance is meaningless near the axis origin. Add an absolute
     # floor tied to the value span of the matched source block.
@@ -679,7 +711,7 @@ def auto_compare(blob, filename, chart, tolerance=0.05, panel_label="", repeat_p
         category = point.get("category")
         series = point.get("series")
         image_value = _as_number(point.get("value"))
-        use_key = use_series and meta["mode"] in ("wide", "long", "panel", "condition")
+        use_key = use_series and meta["mode"] in ("wide", "long", "panel", "condition", "matrix")
         key = (_norm(category), _norm(series) if use_key else "")
         source_value = mapping.get(key)
         source_category = category
@@ -715,13 +747,19 @@ def auto_compare(blob, filename, chart, tolerance=0.05, panel_label="", repeat_p
         result_rows.append({
             "category": category, "series": series,
             "image_value": image_value, "source_value": source_value,
-            "absolute_error": absolute_error, "relative_error": relative_error,
+            "difference": absolute_error, "absolute_error": abs(absolute_error) if absolute_error is not None else None,
+            "relative_error": relative_error,
             "source_category": source_category if snapped else None,
             "status": status,
         })
 
+    columns = ("category", "series", "source_category", "image_value", "source_value",
+               "difference", "absolute_error", "relative_error", "status")
+    comparison_csv = _csv_rows(columns, ([r[key] for key in columns] for r in result_rows))
     errors = [r["relative_error"] for r in result_rows if r["relative_error"] is not None]
     return {
+        "source_csv": source_csv,
+        "comparison_csv": comparison_csv,
         "mape": sum(errors) / len(errors) if errors else None,
         "mape_count": len(errors),
         "rows": result_rows,

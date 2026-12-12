@@ -49,3 +49,42 @@ def test_geometry_uses_image_ticks_and_markers(kind):
     refine_plot(cv2.imencode(".png",img)[1].tobytes(),data)
     assert len(data["points"]) == 2
     assert [p["position"]["y"]*300 for p in data["points"]] == pytest.approx([100,150],abs=3)
+
+
+def test_general_csv_exports_respect_selected_sheet():
+    import csv
+    wb = Workbook()
+    for sheet, value in [(wb.active, 20), (wb.create_sheet("Target"), 10)]:
+        sheet.append(["Category", "Value"])
+        sheet.append(["A", value])
+        sheet.append(["B", 30])
+    stream = io.BytesIO()
+    wb.save(stream)
+    chart = {"points": [{"category": "A", "value": 9}, {"category": "B", "value": 30}]}
+    data = auto_compare(stream.getvalue(), "test.xlsx", chart, sheet="Target")
+    source = list(csv.DictReader(io.StringIO(data["source_csv"])))
+    diff = list(csv.DictReader(io.StringIO(data["comparison_csv"])))
+    assert float(source[0]["value"]) == 10
+    assert source[0]["sheet"] == "Target"
+    assert float(diff[0]["difference"]) == -1
+    assert float(diff[0]["absolute_error"]) == 1
+    assert float(diff[0]["relative_error"]) == pytest.approx(.1)
+    assert data["mape"] == pytest.approx(.05)
+    with pytest.raises(ValueError, match="工作表"):
+        auto_compare(stream.getvalue(), "test.xlsx", chart, sheet="Missing")
+
+
+def test_matrix_columns_match_image_categories():
+    wb = Workbook()
+    wb.active.append(["Item", "East", "West"])
+    wb.active.append(["Alpha", 10, 20])
+    wb.active.append(["Beta", 30, 40])
+    stream = io.BytesIO()
+    wb.save(stream)
+    chart = {"points": [{"category": col, "series": row, "value": n}
+                        for row, n1 in [("Alpha", 10), ("Beta", 30)]
+                        for col, n in [("East", n1), ("West", n1+10)]]}
+    result = auto_compare(stream.getvalue(), "test.xlsx", chart)
+    assert result["matched"] == 4
+    assert result["mape"] == 0
+    assert result["mapping"]["mode"] == "matrix"

@@ -60,3 +60,14 @@ test('subplot preview and pie overlays retain the same original and enhanced ima
   assert.deepEqual(barEvidenceImages(result)[1].sources, ['reader-png'])
   assert.equal(barEvidenceImages({ ...result, enhancement: { status: 'legacy_rule', reader_input: 'original' } }).length, 1)
 })
+
+import { recommendedChartType } from './chartUploadRegionFlow.js'
+
+test('AI recommendations keep known charts and use general for other charts', () => {
+  for (const type of ['scatter', 'line', 'bar', 'pie']) assert.equal(recommendedChartType([type]), type)
+  assert.equal(recommendedChartType(['stacked_bar']), 'bar')
+  assert.equal(recommendedChartType(['line chart']), 'line')
+  for (const types of [[], undefined, ['unknown'], ['heatmap'], ['radar'], ['boxplot']]) {
+    assert.equal(recommendedChartType(types), 'general')
+  }
+})

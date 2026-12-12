@@ -8,7 +8,7 @@ import PieOverlay from './PieOverlay.vue'
 import WorkbookSheetSelect from '../components/WorkbookSheetSelect.vue'
 import { sha256Hex } from '../utils/sha256.js'
 import { defaultProviderId, providers, loadProviders } from '../store'
-import { barEvidenceImages, barNeedsSource, barResultMatchesPanel, barSourceSelection, chartReadStatus, comparisonReason, continueSingleImageCandidate, sourceCellLabel } from './chartUploadRegionFlow.js'
+import { barEvidenceImages, barNeedsSource, barResultMatchesPanel, barSourceSelection, chartReadStatus, comparisonReason, continueSingleImageCandidate, recommendedChartType, sourceCellLabel } from './chartUploadRegionFlow.js'
 import { historyFile, saveHistoryRecord } from '../historyStore.js'
 
 const props = defineProps({ initialFiles: { type: Object, default: null }, historyRecord: { type: Object, default: null }, embedded: { type: Boolean, default: false } })
@@ -28,7 +28,7 @@ function snapshotPanel() {
     scatterRules: scatterRules.value, scatterResult: scatterResult.value, scatterConfirmed: scatterConfirmed.value,
     scatterCropSize: scatterCropSize.value, scatterTab: scatterTab.value, scatterOnlyIssues: scatterOnlyIssues.value,
   }
-  if (mode === 'general') state = {
+  if (mode === 'general' || mode === 'universal') state = {
     generalResult: generalResult.value, generalComparison: generalComparison.value, generalProposal: generalProposal.value,
     generalSheet: generalSheet.value, generalHeader: generalHeader.value, generalCategoryColumn: generalCategoryColumn.value,
     generalValueColumn: generalValueColumn.value, generalSeriesColumn: generalSeriesColumn.value, generalTolerance: generalTolerance.value, generalExpected: generalExpected.value,
@@ -49,7 +49,7 @@ function restorePanel(key, mode) {
     : record.scatterRules || record.scatterResult ? 'scatter' : record.lineResult ? 'line' : 'structured')
   panelMode.value = mode
   const saved = record[mode] || record
-  const general = mode === 'general' ? saved : {}
+  const general = mode === 'general' || mode === 'universal' ? saved : {}
   const scatter = mode === 'scatter' ? saved : {}
   const selection = selectedChartRegion.value
   const wrongPanel = mode === 'structured' && !barResultMatchesPanel(saved.result, selection?.candidate, selection?.page)
@@ -83,9 +83,7 @@ function restorePanel(key, mode) {
   lineRulesVersion.value = record.line?.rulesVersion || 0
   lineSheet.value = record.lineSheet || ''
   const detectedTypes = selectedChartRegion.value?.candidate.chart_types || []
-  chartType.value = record.chartType || (mode === 'line' ? 'line' :
-    detectedTypes.map(type => ['grouped_bar', 'stacked_bar'].includes(type) ? 'bar' : type)
-      .find(type => ['bar', 'line', 'pie', 'scatter'].includes(type)) || 'scatter')
+  chartType.value = record.chartType || (mode === 'line' ? 'line' : recommendedChartType(detectedTypes))
   lineError.value = ''
   scatterPage.value = 0
   scatterRegionPage.value = 0
@@ -349,10 +347,13 @@ function onWorkbookSheetChange() {
   lineRules.value = null; lineResult.value = null; lineConfirmed.value = false
   scatterRules.value = null; scatterResult.value = null
   pieRuleText.value = ''; pieProposal.value = null; pieComparison.value = null
-  generalResult.value = null; result.value = null
+  generalComparison.value = null; generalProposal.value = null; generalError.value = ''
+  generalSheet.value = lineSheet.value; generalMappingConfirmed.value = false
+  if (chartType.value !== 'general') generalResult.value = null
+  result.value = null
   if (selectedRegion.value) {
     const saved = panelCache.value[selectedRegion.value] || {}
-    panelCache.value = { ...panelCache.value, [selectedRegion.value]: { ...saved, structured: null, line: null, scatter: null, general: null } }
+    panelCache.value = { ...panelCache.value, [selectedRegion.value]: { ...saved, structured: null, line: null, scatter: null, general: null, universal: null } }
   }
 }
 const recommendationBusy = ref(false)
@@ -360,13 +361,14 @@ const recommendationError = ref('')
 let lineRequestId = 0
 let sheetRequestId = 0
 const cropPathCopyState = ref({})
-const chartType = ref('scatter')
+const chartType = ref('general')
+const recommendGeneral = computed(() => recommendedChartType(selectedChartRegion.value?.candidate.chart_types) === 'general')
 const selectedEvidence = computed(() => {
   const candidate = selectedChartRegion.value?.candidate
   if (!candidate) return null
   const evidence = chartType.value === 'line' ? lineResult.value || lineRules.value?.evidence
     : chartType.value === 'scatter' ? scatterResult.value || scatterRules.value?.evidence
-    : chartType.value === 'pie' ? generalResult.value : result.value
+    : ['pie', 'general'].includes(chartType.value) ? generalResult.value : result.value
   return evidence?.enhancement && (!candidate.crop_artifact?.crop_sha256 ||
     candidate.crop_artifact.crop_sha256 === (evidence.provenance?.crop_artifact || evidence.crop_artifact)?.crop_sha256)
     ? evidence : candidate
@@ -678,7 +680,7 @@ function selectPanel(candidate, page, mode) {
 function onChartTypeChange() {
   if (!selectedRegion.value) return
   const type = chartType.value
-  const modes = { bar: 'structured', scatter: 'scatter', line: 'line', pie: 'general' }
+  const modes = { bar: 'structured', scatter: 'scatter', line: 'line', pie: 'general', general: 'universal' }
   snapshotPanel()
   restorePanel(selectedRegion.value, modes[type])
   chartType.value = type
@@ -945,18 +947,49 @@ function scatterForm() {
   return form
 }
 
-async function readGeneral(candidate, page, force = false) {
-  selectPanel(candidate, page, 'general')
-  if (!force && generalResult.value) { snapshotPanel(); await persistHistory(); return }
-  generalBusy.value = true; generalError.value = ''; generalResult.value = null; generalComparison.value = null; generalProposal.value = null; generalSourceRows.value = ''; generalAllRows.value = false; generalMappingConfirmed.value = false
+async function readGeneral(force = false) {
+  const { candidate, page } = selectedChartRegion.value
+  selectPanel(candidate, page, 'universal')
+  generalBusy.value = true
+  generalError.value = ''
+  generalComparison.value = null
+  generalProposal.value = null
+  generalSheet.value = lineSheet.value
+  generalSourceRows.value = ''
+  generalAllRows.value = false
+  generalMappingConfirmed.value = false
+  const key = selectedRegion.value
   try {
-    const form = new FormData()
-    form.append('file', regionFile.value)
-    form.append('candidate', JSON.stringify({ id: candidate.id, box: candidate.box, chart_types: candidate.chart_types, page: candidate.page ?? page.page,
-      sibling_boxes: page.candidates.filter(item => item.id !== candidate.id).map(({ id, box }) => ({ id, box })) }))
-    generalResult.value = await postForm('/general/read', form)
-  } catch (e) { generalError.value = e.message || '读图失败' }
-  finally { generalBusy.value = false }
+    if (force || !generalResult.value) {
+      generalResult.value = null
+      const form = new FormData()
+      form.append('file', regionFile.value)
+      form.append('candidate', JSON.stringify({
+        id: candidate.id, box: candidate.box, chart_types: candidate.chart_types, page: candidate.page ?? page.page,
+        sibling_boxes: page.candidates.filter(item => item.id !== candidate.id).map(({ id, box }) => ({ id, box })),
+      }))
+      const data = await postForm('/general/read', form)
+      if (disposed || key !== selectedRegion.value) return
+      generalResult.value = data
+    }
+    if (workbookSelected.value) {
+      const form = new FormData()
+      form.append('source', source.value)
+      form.append('chart', JSON.stringify(generalResult.value.chart))
+      form.append('sheet', lineSheet.value)
+      form.append('panel_label', candidate.label || '')
+      form.append('tolerance', '0.08')
+      const comparison = await postForm('/general/auto-compare', form)
+      if (!disposed && key === selectedRegion.value) generalComparison.value = comparison
+    }
+  } catch (e) {
+    if (!disposed && key === selectedRegion.value) generalError.value = generalResult.value
+      ? '图表 CSV 已生成。' + e.message + '，可更换工作表或手动指定源表位置。'
+      : e.message || '读图失败'
+  } finally {
+    generalBusy.value = false
+    if (!disposed && key === selectedRegion.value) { snapshotPanel(); await persistHistory() }
+  }
 }
 
 async function readPie(candidate, page, force = false) {
@@ -1416,16 +1449,19 @@ function geometryText(position, axis) {
             <div class="detail-head"><div><h3>当前选择：{{ selectedChartRegion.candidate.label ? `子图 ${selectedChartRegion.candidate.label}` : selectedChartRegion.candidate.id }}</h3><p class="sub">{{ selectedChartRegion.candidate.id }}<template v-if="selectedChartRegion.candidate.chart_types?.length"> · AI 识别类型：{{ selectedChartRegion.candidate.chart_types.join('、') }}</template></p></div></div>
             <div v-crop-wipe="selectedEvidence" class="detail-preview"><img v-if="selectedPreview" :src="selectedPreview" alt="所选子图原始裁剪" /></div>
             <label class="chart-type">图表类型
-              <select v-model="chartType" :disabled="busy" @change="onChartTypeChange"><option value="scatter">散点图</option><option value="line">折线图</option><option value="bar">柱状图</option><option value="pie">饼状图</option></select>
+              <select v-model="chartType" :disabled="busy" @change="onChartTypeChange"><option value="scatter">散点图</option><option value="line">折线图</option><option value="bar">柱状图</option><option value="pie">饼状图</option><option value="general">通用图 Beta</option></select>
             </label>
+            <p v-if="recommendGeneral" class="general-hint">AI 推荐：通用图 <span class="beta-tag">Beta</span></p>
             <WorkbookSheetSelect v-if="workbookSelected" v-model="lineSheet" :sheets="lineSheets" :disabled="busy" @change="onWorkbookSheetChange" />
             <p v-if="lineSheetError" class="err">{{ lineSheetError }}</p>
             <p v-if="chartType === 'bar'" class="sub">按柱顶和坐标轴读图；附上工作簿可逐柱核对。</p>
             <p v-else-if="chartType === 'pie'" class="sub">饼图可使用通用读图。</p>
+            <p v-else-if="chartType === 'general'" class="sub">{{ workbookSelected ? '生成图表 CSV 和源表 CSV，按类别和系列逐项比较。' : '从图片提取数据并生成 CSV。附上 Excel 可同时生成源表 CSV 并比较。' }}</p>
             <p v-else-if="!workbookSelected" class="sub">请先上传 XLSX 或 XLSM 源表。</p>
             <button v-if="chartType === 'bar'" class="primary start-view" :disabled="busy" @click="readRegion(selectedChartRegion.candidate, selectedChartRegion.page, undefined, Boolean(result))">{{ result ? '重新读取柱状图' : '读取柱状图' }}</button>
             <button v-else-if="chartType === 'line'" class="primary start-view" :disabled="busy || !workbookSelected" @click="runLine">{{ lineBusy ? '处理中…' : (lineRules ? '重新生成规则' : '开始识图') }}</button>
             <button v-else-if="chartType === 'pie'" class="primary start-view" :disabled="busy" @click="readPie(selectedChartRegion.candidate, selectedChartRegion.page)">{{ generalBusy ? '读图中…' : (generalResult ? '重新读取饼图' : '开始读图') }}</button>
+            <button v-else-if="chartType === 'general'" class="primary start-view" :disabled="busy" @click="readGeneral(!workbookSelected || Boolean(generalComparison))">{{ generalBusy ? '处理中…' : workbookSelected ? (generalResult && !generalComparison ? '提取源表并比较' : '生成 CSV 并比较') : generalResult ? '重新生成图表 CSV' : '生成图表 CSV' }}</button>
             <button v-else class="primary start-view" :disabled="busy || !workbookSelected || chartType !== 'scatter'" @click="proposeScatterRules(selectedChartRegion.candidate, selectedChartRegion.page)">{{ scatterBusy ? '识图中…' : (scatterRules || scatterResult ? '重新识图' : '开始识图') }}</button>
             <details class="candidate-more"><summary>更多子图操作与信息</summary>
             <strong>{{ selectedChartRegion.candidate.id }}<template v-if="selectedChartRegion.candidate.label"> · 标签 {{ selectedChartRegion.candidate.label }}</template><template v-if="selectedChartRegion.candidate.confidence != null"> · 置信度 {{ selectedChartRegion.candidate.confidence }}</template><template v-if="regionResult.source_recommendation?.panel_id === selectedChartRegion.candidate.id || recommendedMatches.some(m => m.panel_id === selectedChartRegion.candidate.id)"> · 有源表可比对</template></strong>
@@ -1440,8 +1476,6 @@ function geometryText(position, axis) {
              <button v-if="selectedChartRegion.candidate.crop_artifact" class="ghost path-copy" @click.stop="copyCropAbsolutePath(selectedChartRegion.candidate.crop_artifact.crop_absolute_path, `candidate:${selectedRegion}`)">{{ cropPathCopyState[`candidate:${selectedRegion}`]?.copied ? '已复制绝对路径' : '复制子图绝对路径' }}</button>
              <small v-if="cropPathCopyState[`candidate:${selectedRegion}`]?.message" role="status">{{ cropPathCopyState[`candidate:${selectedRegion}`].message }}</small>
               <div class="candidate-actions">
-                <button class="ghost" :disabled="busy" @click="readGeneral(selectedChartRegion.candidate, selectedChartRegion.page)">通用读图 CSV</button>
-                <button class="ghost" :disabled="busy" @click="readGeneral(selectedChartRegion.candidate, selectedChartRegion.page, true)">重新通用读图</button>
                 <button v-if="chartType === 'bar'" class="ghost" :disabled="busy" @click="readRegion(selectedChartRegion.candidate, selectedChartRegion.page)">读取此候选</button>
                 <button v-if="chartType === 'bar'" class="ghost" :disabled="busy" @click="readRegion(selectedChartRegion.candidate, selectedChartRegion.page, undefined, true)">重新读取候选</button>
               </div>
@@ -1454,7 +1488,8 @@ function geometryText(position, axis) {
 
     <div v-if="generalError" class="err">{{ generalError }}</div>
     <section v-if="generalResult" class="card">
-      <h3>AI 通用读图结果</h3>
+      <h3 v-if="chartType === 'general'">通用图 <span class="beta-tag">Beta</span></h3>
+      <h3 v-else>AI 通用读图结果</h3>
       <p>图上标注由模型读取；估计值由 Python 根据点位和轴刻度换算。</p>
       <button class="ghost" @click="downloadCsv(generalResult.chart_csv, 'chart_readings.csv')">下载图表 CSV</button>
       <button class="ghost" @click="downloadJson(generalResult.chart, 'chart_readings.json')">下载 AI 读图 JSON</button>
@@ -1467,7 +1502,7 @@ function geometryText(position, axis) {
       </details>
       <div class="table-wrap"><table><thead><tr><th>类别</th><th>系列</th><th>数值</th><th>单位</th><th>来源</th></tr></thead><tbody><tr v-for="(p, i) in generalResult.chart.points" :key="i"><td>{{ p.category }}</td><td>{{ p.series }}</td><td>{{ p.value ?? '未知' }}</td><td>{{ p.unit }}</td><td>{{ p.value_source }}</td></tr></tbody></table></div>
 
-      <div v-if="generalResult.chart.chart_type === 'pie'" class="pie-flow pie-geometry-standalone">
+      <div v-if="chartType !== 'general' && generalResult.chart.chart_type === 'pie'" class="pie-flow pie-geometry-standalone">
         <h4>饼图几何识别与预测占比</h4>
         <p class="sub">红圈为定位的圆心和外半径，编号按顺时针从 12 点钟方向开始。<strong class="geom-hint">橙色百分比是量角器几何预测值</strong>，红色为图上印刷真值；请核对红圈与扇区分界线是否对齐。</p>
         <div v-crop-wipe="generalResult"><PieOverlay
@@ -1483,8 +1518,23 @@ function geometryText(position, axis) {
       </div>
 
       <p v-if="source && !workbookSelected">通用源表比较需要 XLSX 或 XLSM 工作簿。</p>
-      <div v-if="workbookSelected">
-        <template v-if="generalResult.chart.chart_type === 'pie'">
+      <div v-if="generalComparison?.mapping" class="general-comparison">
+        <h4>图表与源表比较 · {{ generalComparison.mapping.sheet }}</h4>
+        <p>匹配 {{ generalComparison.matched }} / {{ generalComparison.total }} 项 · 平均绝对百分比误差 {{ percent(generalComparison.mape) }}（{{ generalComparison.mape_count }} 个非零源值）</p>
+        <button class="ghost" @click="downloadCsv(generalComparison.source_csv, 'source.csv')">下载源表 CSV</button>
+        <button class="ghost" @click="downloadCsv(generalComparison.comparison_csv, 'comparison.csv')">下载比较明细 CSV</button>
+        <div class="table-wrap"><table>
+          <thead><tr><th>类别</th><th>系列</th><th>图读值</th><th>源表值</th><th>相对误差</th><th>结果</th></tr></thead>
+          <tbody><tr v-for="(r, i) in generalComparison.rows" :key="i">
+            <td>{{ r.category }}<template v-if="r.source_category"> → {{ r.source_category }}</template></td>
+            <td>{{ r.series || '—' }}</td><td>{{ r.image_value ?? '—' }}</td><td>{{ r.source_value ?? '—' }}</td>
+            <td>{{ percent(r.relative_error) }}</td><td>{{ r.status }}</td>
+          </tr></tbody>
+        </table></div>
+        <p class="sub">相对误差不超过 8% 或绝对误差不超过 {{ generalComparison.abs_floor }} 时判为符合。源值为零时不计算相对误差。</p>
+      </div>
+      <div v-if="workbookSelected && !generalBusy && !generalComparison?.mapping">
+        <template v-if="chartType !== 'general' && generalResult.chart.chart_type === 'pie'">
           <div class="pie-flow">
             <h4>① 规则确认</h4>
             <p class="sub">左为图片规则（圆心/半径/扇区角度），右为源表聚合规则，均可修改。图片规则改动后点「应用图片规则」重画。</p>
@@ -1553,7 +1603,7 @@ function geometryText(position, axis) {
         <button class="ghost" :disabled="busy || !validGeneralNumbers || !workbookSelected || !generalMappingConfirmed || !generalSheet || !generalCategoryColumn || !generalValueColumn || (!generalAllRows && !generalSourceRows.trim())" @click="compareGeneral">提取源表并比较</button>
         </template>
       </div>
-      <div v-if="generalComparison" class="general-comparison"><h4>图表与源表比较</h4><p>{{ generalComparison.message }}</p><div v-if="generalComparison.score" class="general-score"><strong>{{ percent(generalComparison.score.accuracy) }}</strong><span>符合 {{ generalComparison.score.correct }} / {{ generalComparison.score.total }} 项 · 漏读 {{ generalComparison.score.missing }} · 多读 {{ generalComparison.score.extra_count }}</span><small>{{ generalComparison.score.note }}</small></div><button class="ghost" @click="downloadCsv(generalComparison.source_csv, 'source.csv')">下载标准 CSV</button><button v-if="generalComparison.comparison_csv" class="ghost" @click="downloadCsv(generalComparison.comparison_csv, 'comparison.csv')">下载比较明细 CSV</button>
+      <div v-if="generalComparison && !generalComparison.mapping" class="general-comparison"><h4>图表与源表比较</h4><p>{{ generalComparison.message }}</p><div v-if="generalComparison.score" class="general-score"><strong>{{ percent(generalComparison.score.accuracy) }}</strong><span>符合 {{ generalComparison.score.correct }} / {{ generalComparison.score.total }} 项 · 漏读 {{ generalComparison.score.missing }} · 多读 {{ generalComparison.score.extra_count }}</span><small>{{ generalComparison.score.note }}</small></div><button class="ghost" @click="downloadCsv(generalComparison.source_csv, 'source.csv')">下载标准 CSV</button><button v-if="generalComparison.comparison_csv" class="ghost" @click="downloadCsv(generalComparison.comparison_csv, 'comparison.csv')">下载比较明细 CSV</button>
         <div class="table-wrap"><table><thead><tr><th>类别</th><th>系列</th><th>图读值</th><th>源表值</th><th>单元格</th><th>差值</th><th>结果</th></tr></thead><tbody><tr v-for="(r, i) in generalComparison.rows" :key="i"><td>{{ r.category }}</td><td>{{ r.series || '—' }}</td><td>{{ r.image_value ?? '未知' }}</td><td>{{ r.source_value ?? '未知' }}</td><td>{{ r.source_cell || '—' }}</td><td>{{ fmt(r.difference) }}</td><td :class="r.status === '符合' ? 'general-ok' : 'general-review'">{{ r.status }}</td></tr></tbody></table></div></div>
     </section>
 
@@ -2058,6 +2108,8 @@ tr.different { background: var(--fail-soft); }
 .detail-head h3 { margin: 0 0 4px; }
 .detail-preview { display: flex; justify-content: center; background: #f8fafc; border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
 .detail-preview img { max-width: 100%; max-height: 360px; object-fit: contain; }
+.beta-tag { display: inline-block; vertical-align: middle; font-size: 11px; line-height: 16px; padding: 0 5px; border-radius: 5px; border: 1px solid #f1cf91; background: #fff4d9; color: #854606; }
+.general-hint { font-size: 13px; color: var(--primary); margin: 0; }
 .chart-type { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; font-weight: 600; }
 .chart-type select { min-width: 180px; padding: 9px 12px; border: 1px solid var(--border); border-radius: 8px; background: white; color: var(--text); }
 .start-view { align-self: flex-start; min-width: 140px; }

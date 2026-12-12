@@ -1411,7 +1411,7 @@ def _register_routes(app):
 
     @app.post("/api/chart-upload/general/auto-compare")
     def chart_general_auto_compare():
-        """Deterministic label-based alignment used by the one-piece page."""
+        """Align the selected chart with its workbook and export both tables."""
         from .auto_align import auto_compare
         try:
             source = request.files.get('source')
@@ -1424,6 +1424,7 @@ def _register_routes(app):
             return jsonify(auto_compare(
                 source.read(), source.filename, chart, tolerance,
                 panel_label=request.form.get('panel_label', ''),
+                sheet=request.form.get('sheet', ''),
                 repeat_policy=request.form.get('repeat_policy', 'mean'),
             ))
         except (ValueError, TypeError, KeyError) as exc:

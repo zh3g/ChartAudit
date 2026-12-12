@@ -123,3 +123,17 @@ export function comparisonReason(row) {
   if (read && comparison && read !== comparison) return '读图：' + read + '；对照：' + comparison
   return read || comparison || row.reason || '—'
 }
+
+export function recommendedChartType(types) {
+  const aliases = {
+    scatter: 'scatter', scatter_plot: 'scatter', scatterplot: 'scatter', 散点图: 'scatter',
+    line: 'line', line_chart: 'line', line_plot: 'line', 折线图: 'line',
+    bar: 'bar', grouped_bar: 'bar', stacked_bar: 'bar', bar_chart: 'bar', 柱状图: 'bar',
+    pie: 'pie', pie_chart: 'pie', 饼状图: 'pie', 饼图: 'pie',
+  }
+  for (const name of Array.isArray(types) ? types : []) {
+    const key = String(name).trim().toLowerCase().replace(/[ -]+/g, '_')
+    if (Object.hasOwn(aliases, key)) return aliases[key]
+  }
+  return 'general'
+}
