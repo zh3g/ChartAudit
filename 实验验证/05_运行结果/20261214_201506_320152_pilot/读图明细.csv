@@ -1,0 +1,61 @@
+﻿id,method,target,unit,gold,pred,relative_error,pass2,pass5,seconds,error
+P001,cv,X,dimensionless,0.8034,,,0,0,0.062,ChartUploadError:
+P001,vlm,X,dimensionless,0.8034,,,0,0,1.984,
+P002,vlm,3,fold change (dimensionless ratio),8.249059,-2.475,1.30003422208521,0,0,3.031,
+P002,cv,X,fold change (dimensionless ratio),8.249059,,,0,0,4.141,
+P003,cv,X,pSILAC (heavy/light),35.78,,,0,0,3.688,
+P002,hybrid,2,fold change (dimensionless ratio),8.249059,,,0,0,8.312,
+P004,cv,X,dimensionless,93.6,,,0,0,1.078,
+P003,hybrid,1,pSILAC (heavy/light),35.78,34.6076835993464,0.032764572405075444,0,1,4.0,
+P003,vlm,1,pSILAC (heavy/light),35.78,43.333333,0.21110489100055901,0,0,4.703,
+P004,vlm,X,dimensionless,93.6,,,0,0,3.281,
+P004,hybrid,0,dimensionless,93.6,92.7878097429291,0.008677246336227516,1,1,4.485,
+P005,cv,2,Annotation rate,619.3333,605.4304,0.02244817128353997,0,1,1.265,
+P005,vlm,2,Annotation rate,619.3333,,,0,0,2.172,
+P006,cv,X,dimensionless,12.0,,,0,0,4.172,ChartUploadError:
+P006,vlm,X,dimensionless,12.0,,,0,0,4.953,
+P007,cv,X,1000x norm. intensity,0.8714,,,0,0,2.546,
+P001,hybrid,X,dimensionless,0.8034,,,0,0,29.218,VLMChartReaderError:invalid_response
+P006,hybrid,X,dimensionless,12.0,,,0,0,11.922,
+P007,hybrid,2,1000x norm. intensity,0.8714,0.866760876740817,0.005323758617377691,1,1,8.532,
+P005,hybrid,2,Annotation rate,619.3333,,,0,0,20.453,
+P007,vlm,2,1000x norm. intensity,0.8714,0.841014,0.03487032361716768,0,1,4.438,
+P008,cv,X,µM,3.645,,,0,0,2.703,
+P009,vlm,X,dimensionless,0.902,,,0,0,1.562,
+P009,cv,X,dimensionless,0.902,,,0,0,3.438,ChartUploadError:
+P010,cv,X,ppm,208.727,,,0,0,1.547,
+P008,hybrid,3,µM,3.645,3.63511829199853,0.0027110310017750133,1,1,7.532,
+P009,hybrid,X,dimensionless,0.902,,,0,0,4.891,
+P011,cv,X,-log10(p-value),63.6733,,,0,0,0.031,ChartUploadError:
+P010,vlm,0,ppm,208.727,,,0,0,2.125,
+P010,hybrid,0,ppm,208.727,208.742025932456,7.19884464203675e-05,1,1,5.218,
+P008,vlm,5,µM,3.645,1.092593,0.7002488340192045,0,0,13.11,
+P012,cv,X,RPM,1753.7338,,,0,0,1.344,
+P011,hybrid,15,-log10(p-value),63.6733,,,0,0,7.437,
+P012,vlm,5,RPM,1753.7338,1745.856354,0.004491813979978013,1,1,4.453,
+P013,cv,X,Gene count,15.0,,,0,0,4.094,ChartUploadError:
+P011,vlm,15,-log10(p-value),63.6733,,,0,0,10.781,
+P013,vlm,0,Gene count,15.0,,,0,0,5.266,
+P012,hybrid,5,RPM,1753.7338,,,0,0,10.89,
+P014,cv,X,Gb,3.706582941,,,0,0,5.797,ChartUploadError:
+P015,cv,X,%,65.0,,,0,0,2.062,
+P013,hybrid,0,Gene count,15.0,,,0,0,11.344,
+P015,hybrid,0,%,65.0,65.1032583032567,0.0015885892808722264,1,1,10.187,
+P015,vlm,0,%,65.0,60.0,0.07692307692307693,0,0,14.578,
+P014,hybrid,27,Gb,3.706582941,,,0,0,20.25,
+P016,cv,X,Number of genes,1826.0,,,0,0,0.015,ChartUploadError:
+P014,vlm,X,Gb,3.706582941,,,0,0,20.203,VLMChartReaderError:truncated_response
+P017,cv,X,percent,15.947,,,0,0,3.016,
+P017,vlm,2,percent,15.947,15.20979,0.04622875776008022,0,1,3.875,
+P016,hybrid,0,Number of genes,1826.0,1825.05992885097,0.0005148253828203824,1,1,5.547,
+P016,vlm,0,Number of genes,1826.0,,,0,0,7.25,
+P017,hybrid,2,percent,15.947,,,0,0,2.703,
+P018,cv,X,dimensionless,-3.7074,,,0,0,1.312,ChartUploadError:
+P019,cv,X,µmol e⁻ m⁻² s⁻¹,17.349505,,,0,0,1.516,ChartUploadError:
+P018,hybrid,1,dimensionless,-3.7074,,,0,0,3.781,
+P018,vlm,1,dimensionless,-3.7074,,,0,0,4.344,
+P019,hybrid,0,µmol e⁻ m⁻² s⁻¹,17.349505,17.3696935594892,0.0011636389331683564,1,1,4.688,
+P020,hybrid,6,Disease Score,3.013889,,,0,0,3.828,
+P019,vlm,0,µmol e⁻ m⁻² s⁻¹,17.349505,15.641026,0.0984742215988295,0,0,4.219,
+P020,cv,X,Disease Score,3.013889,,,0,0,2.094,ChartUploadError:
+P020,vlm,6,Disease Score,3.013889,2.875,0.04608298447620328,0,1,11.5,

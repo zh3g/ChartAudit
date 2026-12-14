@@ -19,6 +19,7 @@ def start(kind):
  print(out,flush=True);return out
 def read_images(prefix):
  from PIL import Image
+ import run_local; run_local.load_model_key()
  from backend import chart_upload as ca,providers,vlm_chart_reader,cwh_integration
  if not args.provider or not providers.get_config(args.provider):raise SystemExit('明确指定已配置的同一模型供应商 --provider')
  tasks=[r for r in load(A/'任务.json') if r['id'].startswith(prefix)]
@@ -29,13 +30,20 @@ def read_images(prefix):
   if not (0<=x<u<=r['width'] and 0<=y<v<=r['height']):raise SystemExit('缺少有效框选 '+r['id'])
  out=start(args.stage);write(out/'boxes.json',{r['id']:boxes[r['id']] for r in tasks})
  labels=[];methods={};rng=random.Random(20261214)
+ jobs=[]
  for r in tasks:
   id=r['id'];buf=io.BytesIO()
   with Image.open(A/'图片'/r['image']) as im:im.crop(tuple(boxes[id])).convert('RGB').save(buf,'PNG')
   blob=vlm_chart_reader._safe_image_png(buf.getvalue());(out/(id+'.png')).write_bytes(blob)
   order=['vlm','cv','hybrid'];rng.shuffle(order)
   for j,m in enumerate(order):
-   tag=id+'-'+str(j+1);methods[tag]=m;t=time.monotonic();err='';rows=[]
+   tag=id+'-'+str(j+1);methods[tag]=m;jobs.append((tag,id,m,blob,r))
+ from concurrent.futures import ThreadPoolExecutor
+ import threading
+ lock=threading.Lock()
+ def work(job):
+   tag,id,m,blob,r=job
+   t=time.monotonic();err='';rows=[]
    try:
     if m=='cv':
      result,names,unit,series,_=ca.read_chart(blob);rows=ca._chart_rows(result,names,series)
@@ -46,9 +54,12 @@ def read_images(prefix):
    except Exception as e:err=type(e).__name__+':'+str(getattr(e,'code',''))
    duration=round(time.monotonic()-t,3)
    masked=[dict(index=k,category=a.get('category'),series=a.get('series'),unit=a.get('unit'),status=a.get('status')) for k,a in enumerate(rows)]
-   record(out,dict(tag=tag,id=id,method=m,seconds=duration,rows=rows,error=err))
-   labels.append(dict(tag=tag,question=r['question'],candidates=json.dumps(masked,ensure_ascii=False),index='X' if not rows else ''))
-   table(out/'盲选.csv',labels);print(tag,err or '已记录',flush=True)
+   with lock:
+    record(out,dict(tag=tag,id=id,method=m,seconds=duration,rows=rows,error=err))
+    labels.append(dict(tag=tag,question=r['question'],candidates=json.dumps(masked,ensure_ascii=False),index='X' if not rows else ''))
+    table(out/'盲选.csv',labels);print(tag,err or '已记录',flush=True)
+ with ThreadPoolExecutor(max_workers=4) as pool:
+  list(pool.map(work,jobs))
  write(out/'完成.json',methods)
 def jitter():
  import numpy as np
