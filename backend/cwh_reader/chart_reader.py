@@ -2089,9 +2089,20 @@ def chart_json_to_csv(
                 note_parts.append("标记为直接读数但缺少有效 printed_value")
         elif value_source == "axis_position" and payload.get("chart_type") == "stacked_bar":
             start = parse_ratio(pt.get("segment_start_ratio"))
-            if (calibration.get("valid") and start is not None and coordinate is not None
-                    and all(calibration["min_ratio"] <= r <= calibration["max_ratio"] for r in (start, coordinate))):
-                final_val = calibration["slope"] * (coordinate - start)
+            # A segment needs two verified ends on the same axis. Permit
+            # only a short extension, never an entire segment outside the scale.
+            ends = (start, coordinate)
+            if calibration.get("valid") and None not in ends:
+                low, high = calibration["min_ratio"], calibration["max_ratio"]
+                margin = (high - low) * .1
+                if (min(ends) <= high and max(ends) >= low
+                        and all(low - margin <= r <= high + margin for r in ends)):
+                    first, ext1 = _bar_endpoint_value(start, raw_axis, dimension, calibration)
+                    last, ext2 = _bar_endpoint_value(coordinate, raw_axis, dimension, calibration)
+                    if first is not None and last is not None:
+                        final_val = last - first
+                        tick_extrapolated = ext1 or ext2
+            if final_val is not None:
                 note_parts.append("按同一数值轴上的柱段两端换算")
             else:
                 note_parts.append("堆叠柱段需要图中可见且能在同一线性刻度轴上换算的两个端点")

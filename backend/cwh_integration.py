@@ -300,4 +300,7 @@ def read_observation(image_bytes, chart_id, observation, *, ai_config=None):
                      'confidence': confidence, 'confidence_level': row.get('confidence'), 'status': state, 'reason': reason})
         readings.append({'chart_title': title, 'chart_type': kind, 'value_axis_title': value_title,
                          'series': series, 'unit': row['unit']})
+    if observation.get('chart_type') in ('bar', 'grouped_bar'):
+        from .bar_recovery import recover_missing
+        recover_missing(image_bytes, rows)
     return rows, readings, observation
