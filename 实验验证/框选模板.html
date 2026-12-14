@@ -1,0 +1,24 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><title>子图范围登记</title><style>body{margin:18px 4%;font:16px/1.6 "Microsoft YaHei",sans-serif;color:#183456;background:#eef4fc}button,select{padding:7px;margin:4px;background:white;border:1px solid #7e9bc2;cursor:pointer}canvas{max-width:100%;max-height:65vh;touch-action:none;cursor:crosshair;background:white}p{margin:6px 0}</style>
+<b>ChartAudit　/　子图范围登记</b>　仅在本机记录位置，页面不会调用模型。<p>按原题框选包含图例、坐标轴和目标系列的完整子图。单图可选整图。导出后保存到实验目录，命名为 boxes.json。</p>
+<select id="sel"></select><button id="prev">上一图</button><button id="next">下一图</button><button id="all">使用整图</button><button id="clearOne">清除本题</button><button id="exp">导出 boxes.json</button><span id="statusbar"></span><p id="question"></p><canvas id="view"></canvas>
+<script>
+const data=/*DATA*/,sel=document.querySelector('#sel'),canvas=document.querySelector('canvas'),g=canvas.getContext('2d'),key='chart-audit-20261214-01',boxes=JSON.parse(localStorage.getItem(key)||'{}')
+let im,row,origin
+data.forEach((r,i)=>sel.add(new Option(r.id,i)))
+function draw(b){g.drawImage(im,0,0);if(b){g.strokeStyle='#e03b21';g.lineWidth=Math.max(3,canvas.width/420);g.strokeRect(b[0],b[1],b[2]-b[0],b[3]-b[1])}
+document.querySelector('#statusbar').textContent='已登记 '+Object.keys(boxes).length+' / 120　'+(b||'未框选')}
+function openImage(i){i=Math.max(0,Math.min(i,data.length-1));sel.value=i;row=data[i];document.querySelector('#question').textContent=row.question;origin=null;const a=new Image();im=a;a.onload=()=>{if(im!==a)return;canvas.width=a.width;canvas.height=a.height;draw(boxes[row.id])};a.src='01_真实读图/图片/'+row.image}
+function save(b){if(b)boxes[row.id]=b;else delete boxes[row.id];localStorage.setItem(key,JSON.stringify(boxes));draw(b)}
+function point(e){const r=canvas.getBoundingClientRect();return [Math.max(0,Math.min(canvas.width,Math.round((e.clientX-r.left)*canvas.width/r.width))),Math.max(0,Math.min(canvas.height,Math.round((e.clientY-r.top)*canvas.height/r.height)))]}
+function rect(e){let [x,y]=point(e),[u,v]=origin;return [Math.min(x,u),Math.min(y,v),Math.max(x,u),Math.max(y,v)]}
+canvas.onpointerdown=e=>{if(im.complete){origin=point(e);canvas.setPointerCapture(e.pointerId)}}
+canvas.onpointermove=e=>{if(origin)draw(rect(e))}
+canvas.onpointerup=e=>{if(!origin)return;let b=rect(e);origin=null;if(b[2]-b[0]>12&&b[3]-b[1]>12)save(b);else draw(boxes[row.id])}
+sel.onchange=()=>openImage(+sel.value)
+document.querySelector('#prev').onclick=()=>openImage(+sel.value-1)
+document.querySelector('#next').onclick=()=>openImage(+sel.value+1)
+document.querySelector('#all').onclick=()=>save([0,0,row.width,row.height])
+document.querySelector('#clearOne').onclick=()=>save(null)
+document.querySelector('#exp').onclick=()=>{const link=document.createElement('a');link.href=URL.createObjectURL(new Blob([JSON.stringify(boxes,null,2)],{type:'application/json'}));link.download='boxes.json';link.click()}
+openImage(0)
+</script></html>

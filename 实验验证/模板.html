@@ -1,0 +1,8 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><title>ChartAudit 实验审查</title>
+<style>body{max-width:1280px;margin:36px auto;padding:0 3%;background:#f2f6fc;color:#132d50;font:16px/1.65 "Microsoft YaHei",sans-serif}h1{margin:4px 0}main{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:18px}article{background:white;padding:18px;border-top:3px solid #4675a9}img{width:100%;height:215px;object-fit:contain}small{color:#516987}button,a{color:#164f95}button{font:inherit;background:white;border:1px solid #b0c5df;padding:5px 14px;cursor:pointer}button.active{color:white;background:#164f95}nav{position:sticky;top:0;background:#f2f6fc;padding:13px 0}p{overflow-wrap:anywhere}</style>
+<small>CHARTAUDIT　/　05 实验验证　·　待审查，尚未运行</small><h1>实验材料审查</h1>
+<p>真实读图对照使用 20 张预实验图和 100 张独立正式图，每图一题。20 张折线图仅备用。点击图片看原图，答案与源表单独保存。页面只展示本地文件，不调用任何接口。</p>
+<p><a href="审查说明.md">方案与口径</a>　<a href="01_真实读图/索引.csv">真实题目索引</a>　<a href="02_柱顶扰动/J1.png">合成扰动图 1</a>　<a href="02_柱顶扰动/J2.png">合成扰动图 2</a>　<a href="03_异常溯源/图片/S01.png">合成异常样例</a>　<a href="04_评分专用/异常设计.csv">异常设计清单（含答案）</a></p>
+<nav><button onclick="show(this,'P')">预实验 20</button> <button onclick="show(this,'T')">正式 100</button> <button onclick="show(this,'L')">备用 20</button></nav>
+<main><!--cards--></main>
+<script>function show(b,c){document.querySelectorAll('article').forEach(a=>a.hidden=a.className!==c);document.querySelectorAll('button').forEach(x=>x.classList.toggle('active',x===b))}document.querySelector('button').click()</script></html>
