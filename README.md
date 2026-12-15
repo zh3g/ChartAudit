@@ -37,6 +37,69 @@ python -m chartaudit demo --out outputs/cli-phase1-acceptance       # 通过/差
 
 `bench` 按 paper_id（并合并 DOI 与源文件前缀）固定划分 dev/heldout，gold 仅由评分器读取；raw chart digitization 与 end-to-end mapping/verification 分开计分，漏读与待复核计入分母，歧义 recipe 单列。评测结果含 `metrics.json`、`scored.json`、`error_cases.json`、`bench_summary.json`。完整进展见 `进展说明.md`。
 
+## ChartAudit CLI（基于当前后端）+ MCP + Skill
+
+`chartaudit_cli` 是一个薄命令行适配层，直接复用本仓库当前 `backend/` 的读图与核对能力（柱状 / 饼图 / 折线 / 散点 / 气泡 / 通用图），**不使用旧版 `chartaudit/` engine**。同时提供 **MCP 服务器**（供程序 / Agent 调用）与 **Agent Skill**。
+
+安装（在已装好后端依赖的虚拟环境中）：
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -e .
+```
+
+核心命令：
+
+```powershell
+# 单图读数（需视觉模型），导出 chart_read.json/csv
+python -m chartaudit_cli read figure.png --type auto --out out/read1
+
+# 图 vs 源表：读图 + 自动对齐逐点核对
+python -m chartaudit_cli compare figure.png data.xlsx --tolerance 0.05 --out out/cmp1
+
+# 已有读图结果时跳过视觉模型（纯离线）
+python -m chartaudit_cli compare --chart-json chart_read.json data.xlsx --out out/cmp1
+
+# 完整核验并写报告目录（report.json / report.csv / summary.json / chart_read.csv）
+python -m chartaudit_cli audit figure.png data.xlsx --out out/audit1
+```
+
+- `--type`：`auto` / `bar` / `line` / `general` / `pie` / `pie-multi` / `scatter` / `bubble`
+- 判定：相对误差 ≤ `--tolerance` 为「符合」，否则「差异」；明细含读值、源值、误差与状态。
+- 读图需要视觉模型（`CHARTAUDIT_AI_KEY` 或供应商配置）；仅 `compare --chart-json` 不需要模型。
+
+### MCP（供程序 / Agent 调用）
+
+```powershell
+python -m chartaudit_cli serve-mcp
+```
+
+stdio + JSON-RPC 2.0，暴露 `chartaudit_read` / `chartaudit_compare` / `chartaudit_audit` 三个工具。MCP 客户端配置示例：
+
+```json
+{
+  "mcpServers": {
+    "chartaudit": { "command": "python", "args": ["-m", "chartaudit_cli", "serve-mcp"] }
+  }
+}
+```
+
+### Skill
+
+```powershell
+python -m chartaudit_cli skill            # 打印 SKILL.md
+python -m chartaudit_cli skill --install .claude/skills
+```
+
+内置 Skill 位于 `chartaudit_cli/skills/chartaudit-cli/SKILL.md`。
+
+### 自测
+
+```powershell
+.\.venv\Scripts\python.exe scripts/run_chartaudit_cli_tests.py
+# 已安装 pytest 时也可：
+.\.venv\Scripts\python.exe -m pytest backend/tests/test_chartaudit_cli_service.py backend/tests/test_chartaudit_cli_mcp.py backend/tests/test_chartaudit_cli_entry.py -q
+```
+
 ## 视觉模型
 
 内置的中国移动云 ecloud 使用 OpenAI Chat Completions 协议，预设模型为 deepseek-v4.1-flash。使用这个预设时，运行下面的命令并按提示输入密钥。模型密钥以密文保存，主密钥在独立文件中。

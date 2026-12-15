@@ -19,9 +19,13 @@ dependencies = [
 
 [project.scripts]
 chartaudit = "chartaudit.cli:main"
+chartaudit-cli = "chartaudit_cli.cli:main"
 
 [tool.setuptools]
-packages = ["chartaudit", "backend"]
+packages = ["chartaudit", "backend", "chartaudit_cli"]
+
+[tool.setuptools.package-data]
+chartaudit_cli = ["skills/*/SKILL.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["backend/tests"]
