@@ -7,6 +7,15 @@ from getpass import getpass
 import os
 import sys
 
+if sys.platform == "win32" and "_wmi" not in sys.modules:
+    # Use platform's native Windows fallback. A stalled WMI service otherwise
+    # blocks waitress during import, before the listening socket is opened.
+    sys.modules["_wmi"] = None
+    try:
+        import platform
+    finally:
+        del sys.modules["_wmi"]
+
 from backend import config, security
 
 

@@ -193,6 +193,9 @@ def read_observation(image_bytes, chart_id, observation, *, ai_config=None):
             chart_reader.refine_scatter_with_cv_and_som(image_path, observation, root, ai_config=ai_config)
         else:
             chart_reader.refine_bar_y_ratios_with_cv(image_path, observation)
+            if len((observation.get("cv_refinement") or {}).get("axes") or {}) > 1:
+                from .side_by_side_bars import reconcile_plots
+                reconcile_plots(chart_reader._imread_unicode(image_path), observation)
             if len(observation.get("series") or observation.get("legend") or [])==2:
                 from .cwh_reader.bar_rectangles import complete_survey_slots
                 complete_survey_slots(chart_reader._imread_unicode(image_path), observation)

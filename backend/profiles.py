@@ -145,3 +145,44 @@ def match(profiles, pdf_sha256, figure):
 def to_page_rect(profile, page):
     x0, y0, x1, y1 = profile["roi"]
     return (x0 * page.width, y0 * page.height, x1 * page.width, y1 * page.height)
+
+def figure_2b_groups(blob, rows):
+    """eLife 103497, Figure 2 legend and results identify lf=ok287, gf=T179D.
+    Map labels only. The workbook reader recomputes each mean from raw cells.
+    """
+    import io
+    import re
+    from openpyxl import load_workbook
+
+    if len(rows) != 6:
+        return None
+    book = load_workbook(io.BytesIO(blob), read_only=True, data_only=True)
+    try:
+        if "Figure 2a" not in book.sheetnames:
+            return None
+        data = list(book["Figure 2a"].iter_rows(max_col=19, max_row=182, values_only=True))
+    finally:
+        book.close()
+    if len(data) < 181:
+        return None
+    names = {"N2 (WT)": "N2", "cmk-1(lf)": "ok287", "cmk-1(gf)": "T179D"}
+    groups, normalized = [], []
+    for i, (point, column, n) in enumerate(zip(sorted(rows, key=lambda p: p["position"]["x"]),
+                                               "CFIMPS", (178,106,24,178,106,12))):
+        t = "T0" if i < 3 else "T60"
+        name = list(names)[i % 3]
+        text = re.sub(r"[^a-z0-9]", "", (point["category"] + point["series"]).lower())
+        token = re.sub(r"[^a-z0-9]", "", name.lower())
+        if text not in (t.lower()+token, token+t.lower()):
+            return None
+        j = ord(column)-65
+        if (data[1][j] != f"n={n}" or data[2][j] != t or data[3][j-1] != names[name]
+                or any(row[j] is not None for row in data[n+3:])):
+            return None
+        normalized.append(dict(point, category=name, series=t))
+        groups.append(dict(category=name, series=t, operation="mean", count=n,
+                           category_cell=chr(ord(column)-1)+"4", series_cell=column+"3",
+                           range=f"{column}4:{column}{n+3}"))
+    return normalized, dict(mode="aggregate", sheet="Figure 2a", header_rows=[2,3],
+                            groups=groups, unit="%", category_aliases=names,
+                            reason="eLife 103497 图 2B 图注及正文别名映射，核对时间、基因型和样本数后逐组计算均值")

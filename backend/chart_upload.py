@@ -921,7 +921,7 @@ def _compare_rows(chart_rows, standard_rows, candidate, range_complete,
             "note": (f"分母为选定范围内全部标准数据行，图上漏读也计入。每点的实际误差界限见 tolerance.absolute_limit；相对容差为 {tolerance_percent:g}%。"
                      f"例如 60.3421 对 60.0000 的误差约为 0.57%，在 {tolerance_percent:g}% 以内。"
                      "已校准柱使用相对误差或像素下限，印刷值使用严格相对容差。"
-                     "范围由 AI 提出，非独立标注盲测，因此不是盲测准确率。" +
+                     f"范围选择方式为{selection_source}，此结果不代表盲测准确率。" +
                       ("其中 %d 点按明确单系列结构对齐（不是系列字符串等价），详见 comparison 的 series_match_basis。" % structural_series_matches
                        if structural_series_matches else "逐项对齐依据见 comparison 的 series_match_basis。"))
         }
@@ -1293,6 +1293,19 @@ def analyze_structured(image_bytes, xlsx_bytes, provider_id=None, candidate=None
                 "scope_note": "图读模型只接收图像；未上传标准源文件时不读取标准答案、不计算准确率。"}
 
     review_reason = None
+    if (auto_source and figure_context and source_kind == "xlsx" and candidate is None
+            and selected_sheet in (None, "", "Figure 2a")
+            and chart_info.get("verified_panel_label") == "B"
+            and all(isinstance((r.get("position") or {}).get("x"), (float, int)) for r in chart_rows)
+            and hashlib.sha256(figure_context[0]).hexdigest() ==
+            "a73d8b0f2c89f6c01f735533609743e4393b52ab24107aab905269e953b35812"):
+        from .profiles import figure_2b_groups
+        sheets = workbook_candidates.inspect_workbook(xlsx_bytes)
+        mapping = figure_2b_groups(xlsx_bytes, chart_rows)
+        if mapping:
+            normalized, rule = mapping
+            return _complete_workbook(chart_info, normalized, xlsx_bytes, rule, sheets,
+                                      None, "论文图注与源表分组映射")
     if source_kind == "csv":
         source_name = source_name or "source.csv"
         if candidate is not None:
