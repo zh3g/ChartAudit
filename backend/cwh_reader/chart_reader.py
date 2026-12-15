@@ -1506,6 +1506,31 @@ def _refine_vertical_bar_geometry(image_path, chart_data):
         pt["note"] = "; ".join(filter(None, [pt.get("note"), f"CV 精修柱顶比例 {yr:.4f}->{ratio:.4f}"]))
         points_refined += 1
     first = detected[0]
+    # When all vertical bars share a baseline, their visible bodies provide a
+    # stronger horizontal anchor than model-estimated positions. Only replace
+    # coordinates when every bar can be paired in left-to-right order.
+    if (len(bindings) == 1 and not named and len(points) >= 4
+            and all(p.get('cv_position_y_ratio') is not None and parse_ratio(p.get('position_x_ratio')) is not None for p in points)):
+        baseline = int(first['y_baseline'])
+        band_top = max(0, baseline - max(16, round(h * .025)))
+        band_bottom = max(band_top + 1, baseline - max(3, round(h * .01)))
+        hsv = cv2.cvtColor(img[band_top:band_bottom], cv2.COLOR_BGR2HSV)
+        ink = ((hsv[:, :, 2] < 210) | (hsv[:, :, 1] > 65)).mean(axis=0)
+        mask = (ink > .6).astype(np.uint8)
+        left, right = map(int, first['x_plot_span'])
+        mask[:min(w, left + max(4, round(w * .015)))] = 0
+        mask[max(0, right):] = 0
+        mask = cv2.morphologyEx(mask.reshape(1, -1), cv2.MORPH_CLOSE, np.ones((1, 5), np.uint8))
+        _, _, stats, _ = cv2.connectedComponentsWithStats(mask)
+        spans = [(int(s[0]), int(s[2])) for s in stats[1:] if max(5, w * .012) <= s[2] <= w * .15]
+        ordered = sorted(points, key=lambda p: float(p['position_x_ratio']))
+        widths = [width for _, width in spans]
+        if (len(spans) == len(ordered) and max(widths) <= 2 * min(widths)
+                and all(spans[i][0] + spans[i][1] < spans[i + 1][0] for i in range(len(spans) - 1))):
+            for point, (start, width) in zip(ordered, spans):
+                point.setdefault('vlm_position_x_ratio', point['position_x_ratio'])
+                point['position_x_ratio'] = round((start + (width - 1) / 2) / w, 7)
+                point['note'] = '; '.join(filter(None, [point.get('note'), '横向位置按基线附近柱体边缘定位']))
     if len(bindings) == 1 and not named and ticks_refined >= 3 and "bar_origin_px" in first:
         from .bar_whiskers import refine_zero_crossing_means
         if refine_zero_crossing_means(img, points, first):

@@ -1193,6 +1193,83 @@ def _register_routes(app):
             "pages": pages, "candidates": all_candidates, "source_filename": filename,
         }
 
+    @app.post("/api/chart-upload/pdf-figures")
+    def chart_upload_pdf_figures():
+        """Extract figure regions and standalone embedded pictures from a paper."""
+        import base64
+        import tempfile
+        import pymupdf
+        from . import pdfdoc
+
+        uploaded = request.files.get('file')
+        if not uploaded or not (uploaded.filename or '').lower().endswith('.pdf'):
+            return _error('请上传 PDF 论文', 400)
+        blob = uploaded.read(config.MAX_UPLOAD_BYTES + 1)
+        if not blob or len(blob) > config.MAX_UPLOAD_BYTES:
+            return _error('PDF 为空或超过上传大小限制', 400)
+        try:
+            with tempfile.TemporaryDirectory(prefix='chartaudit-paper-') as folder:
+                path = Path(folder) / 'paper.pdf'
+                path.write_bytes(blob)
+                parsed = pdfdoc.load_document(path)
+                figures = []
+                with pymupdf.open(stream=blob, filetype='pdf') as document:
+                    for number in range(document.page_count):
+                        page = document[number]
+                        page_figures = [f for f in parsed.figures if f.page == number + 1]
+                        regions = []
+                        for f in page_figures:
+                            rect = pymupdf.Rect(f.rect) & page.rect
+                            caption = pymupdf.Rect(f.caption_rect)
+                            if f.confidence < .62 and f.layout == 'caption-below':
+                                previous = [other for other in page_figures if other is not f
+                                            and other.caption_rect[3] < caption.y0
+                                            and min(other.caption_rect[2], caption.x1) > max(other.caption_rect[0], caption.x0)]
+                                if previous:
+                                    top = max(other.caption_rect[3] for other in previous) + 2
+                                    if caption.y0 - top > 20:
+                                        rect = pymupdf.Rect(caption.x0, top, caption.x1, caption.y0 - 1) & page.rect
+                                else:
+                                    candidates = []
+                                    for item in page.get_image_info(xrefs=True):
+                                        box = pymupdf.Rect(item['bbox'])
+                                        if (page.rect.contains(box) and box.width >= 30 and box.height >= 30
+                                                and box.y1 <= caption.y0 + 2 and box.y0 >= caption.y0 - 130
+                                                and min(box.x1, caption.x1) > max(box.x0, caption.x0)):
+                                            candidates.append(box)
+                                    if candidates:
+                                        rect = pymupdf.Rect(min(caption.x0, min(x.x0 for x in candidates)),
+                                                            max(0, min(x.y0 for x in candidates) - 12),
+                                                            max(caption.x1, max(x.x1 for x in candidates)),
+                                                            caption.y0 - 1) & page.rect
+                            regions.append((rect, f'图 {f.number}{f.sub or ""}', f.caption or ''))
+                        for info in page.get_image_info(xrefs=True):
+                            raw_rect = pymupdf.Rect(info['bbox'])
+                            if not page.rect.contains(raw_rect):
+                                continue
+                            rect = raw_rect & page.rect
+                            if rect.is_empty or rect.width < 80 or rect.height < 60:
+                                continue
+                            if any((rect & existing).get_area() >= .15 * min(rect.get_area(), existing.get_area()) for existing, _, _ in regions):
+                                continue
+                            if any((rect & existing).get_area() >= .9 * min(rect.get_area(), existing.get_area()) for existing, _, _ in regions):
+                                continue
+                            regions.append((rect, '嵌入图片', ''))
+                        for rect, label, caption in regions:
+                            clip = rect & page.rect
+                            if clip.is_empty:
+                                continue
+                            scale = min(2.0, 2400 / max(clip.width, clip.height))
+                            pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=clip, alpha=False)
+                            content = pix.tobytes('png')
+                            figures.append({'id': f'p{number + 1}-f{len(figures) + 1}', 'page': number + 1,
+                                            'label': label, 'caption': caption[:400],
+                                            'image_data_url': 'data:image/png;base64,' + base64.b64encode(content).decode('ascii')})
+                return jsonify({'figures': figures, 'page_count': parsed.page_count})
+        except Exception as exc:
+            app.logger.exception('PDF figure extraction failed')
+            return _error('论文图片提取失败：' + str(exc), 422)
+
     @app.post("/api/chart-upload/regions")
     def chart_upload_regions():
         """Propose reviewable crop regions from one raster or a bounded PDF prefix."""
@@ -1333,7 +1410,7 @@ def _register_routes(app):
 
     @app.post("/api/chart-upload/general/read")
     def chart_general_read():
-        from .general_chart_reader import read_chart_direct, chart_points_csv
+        from .general_chart_reader import read_chart_direct, read_numeric_scatter, chart_points_csv
         from .vlm_chart_reader import VLMChartReaderError
         try:
             uploaded = request.files.get('file')
@@ -1342,7 +1419,8 @@ def _register_routes(app):
             candidate = json.loads(request.form.get('candidate') or 'null')
             source_bytes = uploaded.read()
             enhanced, evidence = _reader_crop(source_bytes, _safe_name(uploaded.filename, 'figure.png'), candidate, _enhancement_kind((candidate or {}).get('chart_types')))
-            data = read_chart_direct(enhanced, chart_id=str(candidate.get('id', 'chart')), provider_id=request.form.get('provider_id'))
+            reader = read_numeric_scatter if request.form.get('numeric_scatter') == '1' else read_chart_direct
+            data = reader(enhanced, chart_id=str(candidate.get('id', 'chart')), provider_id=request.form.get('provider_id'))
             return jsonify({'chart': data, 'chart_csv': chart_points_csv(data), **evidence, 'crop_size': evidence['enhancement']['source_size']})
         except VLMChartReaderError as exc:
             return jsonify({'error': str(exc), 'code': exc.code}), 422
@@ -1707,6 +1785,47 @@ def _register_routes(app):
         except Exception:
             app.logger.exception('line chart analysis failed')
             return _error('折线图核验失败，请检查图片、源表及模型配置',422)
+
+    @app.post("/api/chart-upload/scatter/image-rules")
+    def chart_scatter_image_rules():
+        from .general_chart_reader import read_numeric_scatter
+        try:
+            uploaded = request.files.get('file')
+            if not uploaded:
+                return _error('请上传图片', 400)
+            candidate = json.loads(request.form.get('candidate') or '{}')
+            crop, evidence = _reader_crop(uploaded.read(), _safe_name(uploaded.filename, 'figure.png'), candidate, 'scatter')
+            rule = read_numeric_scatter(crop, chart_id=str(candidate.get('id', 'chart')), provider_id=request.form.get('provider_id'), rules_only=True)
+            from PIL import Image
+            from io import BytesIO
+            size = list(Image.open(BytesIO(crop)).size)
+            return jsonify({'image_rule': rule, 'source_rule': None, 'crop_size': size, **evidence})
+        except (ValueError, KeyError, TypeError) as exc:
+            return _error(str(exc), 422)
+
+    @app.post("/api/chart-upload/scatter/image-preview")
+    def chart_scatter_image_preview():
+        from .general_chart_reader import read_numeric_scatter, chart_points_csv
+        try:
+            uploaded = request.files.get('file')
+            if not uploaded:
+                return _error('请上传图片', 400)
+            candidate = json.loads(request.form.get('candidate') or '{}')
+            rule = json.loads(request.form.get('image_rule') or '{}')
+            crop, evidence = _reader_crop(uploaded.read(), _safe_name(uploaded.filename, 'figure.png'), candidate, 'scatter')
+            chart = read_numeric_scatter(crop, chart_id=str(candidate.get('id', 'chart')), image_rule=rule)
+            import cv2, numpy as np, base64
+            marked = cv2.imdecode(np.frombuffer(crop, np.uint8), cv2.IMREAD_COLOR)
+            for number, point in enumerate(chart['points'], 1):
+                x0, y0, x1, y1 = point['pixel_box']
+                center = ((x0+x1)//2, (y0+y1)//2)
+                cv2.circle(marked, center, max(7, (max(x1-x0, y1-y0)//2)+4), (0,0,255), 2)
+                cv2.putText(marked, str(number), (center[0]+6, center[1]-6), cv2.FONT_HERSHEY_SIMPLEX, .45, (0,0,255), 1, cv2.LINE_AA)
+            ok, encoded = cv2.imencode('.png', marked)
+            overlay = 'data:image/png;base64,' + base64.b64encode(encoded.tobytes()).decode('ascii') if ok else None
+            return jsonify({'chart': chart, 'chart_csv': chart_points_csv(chart), 'marked_image': overlay, **evidence})
+        except (ValueError, KeyError, TypeError) as exc:
+            return _error(str(exc), 422)
 
     @app.post("/api/chart-upload/scatter/rules")
     def chart_scatter_rules():

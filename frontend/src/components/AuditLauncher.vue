@@ -49,7 +49,7 @@ const pdfInput = ref(null)
 const sourceInput = ref(null)
 
 watch(() => props.historyRecord, (record) => {
-  if (!record || record.type !== 'image' || !record.imageBlob) return
+  if (!record || !['paper', 'image'].includes(record.type) || !record.imageBlob) return
   pdfFile.value = new File([record.imageBlob], record.imageName || 'image.png', { type: record.imageType || record.imageBlob.type })
   sourceFile.value = record.sourceBlob
     ? new File([record.sourceBlob], record.sourceName || 'source.xlsx', { type: record.sourceType || record.sourceBlob.type })
@@ -143,16 +143,16 @@ function clearAll() {
   error.value = ''
 }
 
-async function start() {
+async function start(runPaperAudit = false) {
   if (props.imageRunning) { emit('stop-image'); return }
   error.value = ''
   if (!pdfFile.value) {
     error.value = '请先选择 PDF 或图表图片。'
     return
   }
-  if (isImage(pdfFile.value)) {
+  if (isImage(pdfFile.value) || (isPdf(pdfFile.value) && !runPaperAudit)) {
     if (sourceFile.value && !/\.(xlsx|xlsm|csv)$/i.test(sourceFile.value.name)) {
-      error.value = '图片核验的源表支持 XLSX、XLSM 或 CSV。'
+      error.value = '图表核验的源表支持 XLSX、XLSM 或 CSV。'
       return
     }
     emit('image-selected', { image: pdfFile.value, source: sourceFile.value, providerId: providerId.value || defaultProviderId.value })
@@ -298,11 +298,12 @@ function openSettings() {
 
     <div class="actions primary-actions">
       <input ref="bundleInput" type="file" accept="application/json,.json" hidden @change="importBundle" />
-      <button class="btn btn-primary start" :disabled="!canStart && !imageRunning" @click="start">
+      <button class="btn btn-primary start" :disabled="!canStart && !imageRunning" @click="start(false)">
         <span v-if="starting" class="spin" />
         <AppIcon v-else name="play" :size="14" />
-        {{ imageRunning ? '停止图片核验' : (starting ? '提交中…' : (pdfFile && isImage(pdfFile) ? '开始图片核验' : '开始三方核验')) }}
+        {{ imageRunning ? '停止图片核验' : (starting ? '提交中…' : (pdfFile && isPdf(pdfFile) ? '提取论文图片' : '开始图片核验')) }}
       </button>
+      <button v-if="pdfFile && isPdf(pdfFile)" class="btn" :disabled="starting || imageRunning" @click="start(true)">开始三方核验</button>
       <button class="btn" :disabled="importing || starting" @click="bundleInput?.click()">
         {{ importing ? '正在导入…' : '导入 JSON' }}
       </button>

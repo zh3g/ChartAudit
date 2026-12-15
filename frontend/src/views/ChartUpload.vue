@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import AppIcon from '../components/AppIcon.vue'
 import ChartDiagnostics from '../components/ChartDiagnostics.vue'
 import ScatterCoverageOverlay from './ScatterCoverageOverlay.vue'
@@ -26,7 +26,7 @@ function snapshotPanel() {
   let state = { result: result.value }
   if (mode === 'scatter') state = {
     scatterRules: scatterRules.value, scatterResult: scatterResult.value, scatterConfirmed: scatterConfirmed.value,
-    scatterCropSize: scatterCropSize.value, scatterTab: scatterTab.value, scatterOnlyIssues: scatterOnlyIssues.value,
+    scatterCropSize: scatterCropSize.value, scatterTab: scatterTab.value, scatterOnlyIssues: scatterOnlyIssues.value, imagePreview: generalResult.value,
   }
   if (mode === 'general' || mode === 'universal') state = {
     generalResult: generalResult.value, generalComparison: generalComparison.value, generalProposal: generalProposal.value,
@@ -64,7 +64,7 @@ function restorePanel(key, mode) {
   const tab = saved.scatterTab
   scatterTab.value = Number.isInteger(tab) && tab >= 0 && tab < (scatterResult.value?.runs?.length || 0) ? tab : 0
   scatterOnlyIssues.value = Boolean(scatter.scatterOnlyIssues)
-  generalResult.value = general.generalResult || null; generalComparison.value = general.generalComparison || null
+  generalResult.value = mode === 'scatter' ? scatter.imagePreview || null : general.generalResult || null; generalComparison.value = general.generalComparison || null
   generalProposal.value = general.generalProposal || null; generalSheet.value = general.generalSheet || ''
   generalHeader.value = general.generalHeader ?? 2; generalCategoryColumn.value = general.generalCategoryColumn || ''
   generalValueColumn.value = general.generalValueColumn || ''; generalTolerance.value = general.generalTolerance ?? 0.1
@@ -126,7 +126,8 @@ const recoveryNotice = ref('')
 const pendingOperation = ref('')
 
 function persistHistory(recordPendingOperation = pendingOperation.value) {
-  if (!image.value || disposed) return Promise.resolve(false)
+  const original = paperFile.value || image.value
+  if (!original || disposed || (paperFile.value && !paperFigures.value.length)) return Promise.resolve(false)
   const restored = props.historyRecord
   if (restored?.id === historyId.value && !source.value &&
       (restored.sourceName || restored.source_url || restored.result?.standard_file?.name || restored.result?.attached_source_name)) {
@@ -135,9 +136,10 @@ function persistHistory(recordPendingOperation = pendingOperation.value) {
   }
   try { sessionStorage.setItem('chartaudit.activeImage', historyId.value) } catch { /* storage unavailable */ }
   const record = {
-    id: historyId.value, type: 'image', title: image.value.name || '图表图片',
+    id: historyId.value, type: paperFile.value ? 'paper' : 'image', title: original.name || '图表图片',
     stage: result.value ? 'result' : regionResult.value ? (selectedChartRegion.value ? 'selected' : 'candidates') : 'uploaded',
-    imageName: image.value.name, imageType: image.value.type, imageBlob: image.value,
+    imageName: original.name, imageType: original.type, imageBlob: original,
+    ...(paperFile.value ? { previewFigureId: selectedPaperFigure.value, confirmedFigureId: confirmedFigureId.value } : {}),
     sourceName: source.value?.name || result.value?.standard_file?.name || result.value?.attached_source_name || '',
     sourceType: source.value?.type || '', sourceBlob: source.value || null,
     regionResult: regionResult.value ? JSON.parse(JSON.stringify(regionResult.value)) : null, selectedRegion: selectedRegion.value,
@@ -159,6 +161,58 @@ function persistHistory(recordPendingOperation = pendingOperation.value) {
 
 const image = ref(null)
 const source = ref(null)
+const paperFigures = ref([])
+const paperFile = ref(null)
+const paperName = computed(() => paperFile.value?.name || '')
+const confirmedFigureId = ref('')
+const previewFigure = computed(() => paperFigures.value.find(f => f.id === selectedPaperFigure.value))
+const confirmedFigure = computed(() => paperFigures.value.find(f => f.id === confirmedFigureId.value))
+const paperError = ref('')
+const paperLoading = ref(false)
+const selectedPaperFigure = ref('')
+async function extractPaper(file, saved = null) {
+  paperFile.value = file
+  paperLoading.value = true
+  paperError.value = ''
+  try {
+    const form = new FormData()
+    form.append('file', file)
+    const data = await postForm('/pdf-figures', form)
+    if (disposed) return
+    paperFigures.value = data.figures || []
+    if (paperFigures.value.length) {
+      if (saved) {
+        selectedPaperFigure.value = saved.previewFigureId || saved.confirmedFigureId || ''
+        confirmedFigureId.value = saved.confirmedFigureId || ''
+        if (confirmedFigure.value) image.value = regionFile.value = figureFile(confirmedFigure.value)
+      } else {
+        await persistHistory()
+      }
+    }
+    if (!paperFigures.value.length) paperError.value = '没有找到可提取的论文图片，请检查论文是否包含图注或嵌入图片。'
+  } catch (e) {
+    paperError.value = e.message || '论文图片提取失败'
+  } finally {
+    paperLoading.value = false
+  }
+}
+function selectPaperFigure(figure) {
+  if (busy.value || paperLoading.value) return
+  selectedPaperFigure.value = figure.id
+  persistHistory()
+}
+function figureFile(figure) {
+  const blob = Uint8Array.from(atob(figure.image_data_url.split(',')[1]), c => c.charCodeAt(0))
+  const figureNumber = String(figure.label || '').match(/^图\s*(\d+)/)?.[1]
+  const figureName = figureNumber ? `fig${figureNumber}_${figure.id}` : figure.id
+  return new File([blob], `${paperName.value.replace(/\.pdf$/i, '')}_${figureName}.png`, { type: 'image/png' })
+}
+async function confirmPaperFigure() {
+  if (busy.value || !previewFigure.value || paperLoading.value) return
+  image.value = figureFile(previewFigure.value)
+  confirmedFigureId.value = previewFigure.value.id
+  await run()
+}
 const result = ref(null)
 const barTable = ref(null)
 const barDetail = ref(null)
@@ -381,6 +435,7 @@ const selectedPreview = computed(() => {
   return candidate?.preview_data_url
 })
 const scatterRules = ref(null)
+const scatterRulesSection = ref(null)
 const generalResult = ref(null)
 const generalComparison = ref(null)
 const generalSheet = ref('')
@@ -504,11 +559,17 @@ function selectRecommended(detection) {
 onMounted(async () => {
   if (!providers.value.length) await loadProviders({ silent: true })
   if (disposed) return
-  if (props.historyRecord?.type === 'image') {
+  if (['image', 'paper'].includes(props.historyRecord?.type)) {
     const saved = props.historyRecord
-    image.value = historyFile(saved.imageBlob, saved.imageName, saved.imageType)
-    regionFile.value = image.value
+    const original = historyFile(saved.imageBlob, saved.imageName, saved.imageType)
     source.value = historyFile(saved.sourceBlob, saved.sourceName, saved.sourceType)
+    if (saved.type === 'paper') {
+      if (!original) { recoveryNotice.value = '历史记录缺少论文 PDF'; return }
+      await extractPaper(original, saved)
+      if (disposed || !image.value) return
+    } else {
+      image.value = regionFile.value = original
+    }
     regionResult.value = saved.regionResult || null
     selectedRegion.value = saved.selectedRegion || null
     selectedChartRegion.value = saved.selectedChartRegion || null
@@ -533,11 +594,15 @@ onMounted(async () => {
     return
   }
   if (props.initialFiles?.image) {
-    image.value = props.initialFiles.image
-    regionFile.value = props.initialFiles.image
     source.value = props.initialFiles.source || null
-    if (props.embedded) run()
-    else { emit('consumed'); persistHistory() }
+    if (/\.pdf$/i.test(props.initialFiles.image.name)) {
+      await extractPaper(props.initialFiles.image)
+    } else {
+      image.value = props.initialFiles.image
+      regionFile.value = props.initialFiles.image
+      if (props.embedded) run()
+      else { emit('consumed'); persistHistory() }
+    }
   }
 })
 
@@ -553,14 +618,16 @@ function pick(e, key) {
   scatterRules.value = null; scatterResult.value = null; scatterError.value = ''
   panelCache.value = {}
   if (key === 'image') {
-    if (image.value) historyId.value = newHistoryId()
-    image.value = f
-    regionFile.value = f
+    if (image.value || paperFile.value) historyId.value = newHistoryId()
+    paperFigures.value = []; paperFile.value = null; confirmedFigureId.value = ''; selectedPaperFigure.value = ''; paperError.value = ''
+    image.value = /\.pdf$/i.test(f.name) ? null : f
+    regionFile.value = image.value
     selectedChartRegion.value = null
     regionResult.value = null
     regionError.value = ''
     selectedRegion.value = null
     cropPathCopyState.value = {}
+    if (/\.pdf$/i.test(f.name)) extractPaper(f)
   } else {
     source.value = f
     selectedRegion.value = null
@@ -740,7 +807,7 @@ async function digest(blob) {
   const bytes = await globalThis.crypto.subtle.digest('SHA-256', buffer)
   return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('')
 }
-const barReaderVersion = 26
+const barReaderVersion = 27
 async function resultCacheKey(candidate, page) {
   const enhancement = candidate.enhancement
   const identity = JSON.stringify({
@@ -931,13 +998,13 @@ async function readRegion(candidate, page, parentController, force = false) {
   }
 }
 
-function scatterForm() {
+function scatterForm(requireSource = true) {
   const selection = selectedChartRegion.value
-  if (!selection || !regionFile.value || !source.value) throw new Error('请先上传图片和 Excel，并选择子图')
+  if (!selection || !regionFile.value || (requireSource && !source.value)) throw new Error('请先上传图片和 Excel，并选择子图')
   const { candidate, page } = selection
   const form = new FormData()
   form.append('file', regionFile.value)
-  form.append('source', source.value)
+  if (source.value) form.append('source', source.value)
   if (lineSheet.value) form.append('sheet', lineSheet.value)
   form.append('candidate', JSON.stringify({
     id: candidate.id, label: candidate.label, box: candidate.box, chart_types: candidate.chart_types, page: candidate.page ?? page.page,
@@ -968,6 +1035,7 @@ async function readGeneral(force = false) {
         id: candidate.id, box: candidate.box, chart_types: candidate.chart_types, page: candidate.page ?? page.page,
         sibling_boxes: page.candidates.filter(item => item.id !== candidate.id).map(({ id, box }) => ({ id, box })),
       }))
+      if (chartType.value === 'scatter' && !workbookSelected.value) form.append('numeric_scatter', '1')
       const data = await postForm('/general/read', form)
       if (disposed || key !== selectedRegion.value) return
       generalResult.value = data
@@ -1204,15 +1272,31 @@ async function proposeScatterRules(candidate, page) {
     await persistHistory()
     return
   }
-  scatterBusy.value = true; scatterError.value = ''; scatterRules.value = null; scatterResult.value = null
+  scatterBusy.value = true; scatterError.value = ''; scatterRules.value = null; scatterResult.value = null; generalResult.value = null
   try {
-    const rules = await postForm('/scatter/rules', scatterForm())
+    const rules = await postForm(workbookSelected.value ? '/scatter/rules' : '/scatter/image-rules', scatterForm(workbookSelected.value))
     if (requestId !== scatterRequestId) return
     scatterCropSize.value = rules.crop_size
     const { image_rule, source_rule, ...evidence } = rules
     scatterRules.value = { evidence, image: JSON.stringify(image_rule, null, 2), source: JSON.stringify(source_rule, null, 2) }
+    await nextTick()
+    scatterRulesSection.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   } catch (e) { if (requestId === scatterRequestId) scatterError.value = e.message || '规则生成失败' }
   finally { if (requestId === scatterRequestId) scatterBusy.value = false }
+}
+
+async function previewScatterImage() {
+  const requestId = ++scatterRequestId
+  scatterBusy.value = true; scatterError.value = ''; generalResult.value = null
+  try {
+    const form = scatterForm(false)
+    form.append('image_rule', pixelRuleJson(scatterRules.value))
+    const response = await postForm('/scatter/image-preview', form)
+    if (requestId !== scatterRequestId) return
+    generalResult.value = response
+    snapshotPanel()
+  } catch (e) { if (requestId === scatterRequestId) scatterError.value = e.message || '预演失败，请检查图片规则' }
+  finally { if (requestId === scatterRequestId) { scatterBusy.value = false; persistHistory() } }
 }
 
 async function compareScatter() {
@@ -1382,16 +1466,40 @@ function geometryText(position, axis) {
     </div>
 
     <section v-if="!embedded" class="card form">
-      <label>图表图片（PNG/JPEG）<input ref="imageInput" type="file" :disabled="busy" accept="image/png,image/jpeg" @change="pick($event, 'image')" /></label>
+      <label>论文或图表图片（PDF/PNG/JPEG）<input ref="imageInput" type="file" :disabled="busy || paperLoading" accept="application/pdf,.pdf,image/png,image/jpeg" @change="pick($event, 'image')" /></label>
       <label>标准源表（可选；核对需要，XLSX/XLSM/CSV）<input type="file" :disabled="busy" accept=".xlsx,.xlsm,.csv,text/csv" @change="pick($event, 'source')" /></label>
-      <button class="primary" :disabled="busy" @click="run">{{ loading ? '处理中…' : (source ? '开始读图并核对 Excel' : '开始读图并导出 CSV') }}</button>
+      <button v-if="!paperFile" class="primary" :disabled="busy || !image" @click="run">{{ loading ? '处理中…' : (source ? '开始读图并核对 Excel' : '开始读图并导出 CSV') }}</button>
       <span v-if="image" class="file">图：{{ image.name }}</span>
       <span v-if="source" class="file">表：{{ source.name }}</span>
     </section>
 
-    <section class="card region-form">
+    <section v-if="paperName" class="card">
+      <h2>论文图片</h2>
+      <p class="paper-name">{{ paperName }} · {{ paperLoading ? '正在提取图片…' : `已提取 ${paperFigures.length} 张` }}</p>
+      <p v-if="paperError" class="err">{{ paperError }}</p>
+      <div v-if="paperFigures.length" class="paper-layout">
+        <div class="paper-figures" aria-label="论文图片列表">
+          <button v-for="(figure, index) in paperFigures" :key="figure.id" type="button" class="paper-figure"
+            :aria-pressed="selectedPaperFigure === figure.id" :disabled="busy || paperLoading" @click="selectPaperFigure(figure)">
+            <img :src="figure.image_data_url" alt="" loading="lazy" />
+            <span>第 {{ figure.page }} 页 · {{ figure.label }}
+              <small>{{ figure.caption || `论文图片 ${index + 1}` }}</small>
+            </span>
+          </button>
+        </div>
+        <div v-if="previewFigure" class="paper-preview">
+          <strong>第 {{ previewFigure.page }} 页 · {{ previewFigure.label }}</strong>
+          <img :src="previewFigure.image_data_url" :alt="previewFigure.label" />
+          <small v-if="previewFigure.caption">{{ previewFigure.caption }}</small>
+          <button type="button" class="primary" :disabled="busy || paperLoading" @click="confirmPaperFigure">
+            {{ loading ? '正在识别…' : '确认图片并开始识图' }}
+          </button>
+        </div>
+      </div>
+    </section>
+    <section v-if="!paperName || image" class="card region-form">
       <div class="region-copy">
-        <h2>先看候选框和裁剪图</h2>
+        <h2><template v-if="confirmedFigure">第 {{ confirmedFigure.page }} 页 · {{ confirmedFigure.label }} · </template>先看候选框和裁剪图</h2>
         <span class="provider">供应商 {{ provider?.name || providerId || '未配置' }} · 模型 {{ provider?.model || '未配置' }}</span>
         <p class="sub">{{ embedded ? '正在处理主页选择的图片。单图自动读数，复合图请在下方选择子图。' : '请在上方选择 PNG/JPEG 图片。点上方按钮开始读取和核对；想先检查候选框时点下方按钮。单图会自动继续读图，复合图会显示候选供你选择。' }}</p>
       </div>
@@ -1457,12 +1565,13 @@ function geometryText(position, axis) {
             <p v-if="chartType === 'bar'" class="sub">按柱顶和坐标轴读图；附上工作簿可逐柱核对。</p>
             <p v-else-if="chartType === 'pie'" class="sub">饼图可使用通用读图。</p>
             <p v-else-if="chartType === 'general'" class="sub">{{ workbookSelected ? '生成图表 CSV 和源表 CSV，按类别和系列逐项比较。' : '从图片提取数据并生成 CSV。附上 Excel 可同时生成源表 CSV 并比较。' }}</p>
+            <p v-else-if="chartType === 'scatter' && !workbookSelected" class="sub">未上传源表，可先读取图片并下载图表数据。上传 XLSX 或 XLSM 后可比较源表。</p>
             <p v-else-if="!workbookSelected" class="sub">请先上传 XLSX 或 XLSM 源表。</p>
             <button v-if="chartType === 'bar'" class="primary start-view" :disabled="busy" @click="readRegion(selectedChartRegion.candidate, selectedChartRegion.page, undefined, Boolean(result))">{{ result ? '重新读取柱状图' : '读取柱状图' }}</button>
             <button v-else-if="chartType === 'line'" class="primary start-view" :disabled="busy || !workbookSelected" @click="runLine">{{ lineBusy ? '处理中…' : (lineRules ? '重新生成规则' : '开始识图') }}</button>
             <button v-else-if="chartType === 'pie'" class="primary start-view" :disabled="busy" @click="readPie(selectedChartRegion.candidate, selectedChartRegion.page)">{{ generalBusy ? '读图中…' : (generalResult ? '重新读取饼图' : '开始读图') }}</button>
             <button v-else-if="chartType === 'general'" class="primary start-view" :disabled="busy" @click="readGeneral(!workbookSelected || Boolean(generalComparison))">{{ generalBusy ? '处理中…' : workbookSelected ? (generalResult && !generalComparison ? '提取源表并比较' : '生成 CSV 并比较') : generalResult ? '重新生成图表 CSV' : '生成图表 CSV' }}</button>
-            <button v-else class="primary start-view" :disabled="busy || !workbookSelected || chartType !== 'scatter'" @click="proposeScatterRules(selectedChartRegion.candidate, selectedChartRegion.page)">{{ scatterBusy ? '识图中…' : (scatterRules || scatterResult ? '重新识图' : '开始识图') }}</button>
+            <button v-else class="primary start-view" :disabled="busy || chartType !== 'scatter'" @click="proposeScatterRules(selectedChartRegion.candidate, selectedChartRegion.page)">{{ scatterBusy || generalBusy ? '识图中…' : (scatterRules || scatterResult || generalResult ? '重新识图' : '开始识图') }}</button>
             <details class="candidate-more"><summary>更多子图操作与信息</summary>
             <strong>{{ selectedChartRegion.candidate.id }}<template v-if="selectedChartRegion.candidate.label"> · 标签 {{ selectedChartRegion.candidate.label }}</template><template v-if="selectedChartRegion.candidate.confidence != null"> · 置信度 {{ selectedChartRegion.candidate.confidence }}</template><template v-if="regionResult.source_recommendation?.panel_id === selectedChartRegion.candidate.id || recommendedMatches.some(m => m.panel_id === selectedChartRegion.candidate.id)"> · 有源表可比对</template></strong>
             <code>整图归一化框: {{ selectedChartRegion.candidate.box.join(', ') }}</code>
@@ -1487,10 +1596,76 @@ function geometryText(position, axis) {
     </section>
 
     <div v-if="generalError" class="err">{{ generalError }}</div>
+    <div v-if="lineError && chartType === 'line'" class="err" role="alert">{{ lineError }}</div>
+    <section v-if="lineRules && chartType === 'line'" class="card">
+      <h3>折线图识别规则</h3>
+      <p v-if="lineRulesVersion !== 2" class="err" role="alert">这是旧版历史规则，请点击上方“重新生成规则”以检查图号和单位。</p>
+      <p class="sub">AI 分别生成图片与源表规则。可修改后预演，Python 根据规则找点并读取源表。</p>
+      <div class="scatter-rules"><label>图片规则 JSON<textarea v-model="lineRules.image" rows="12" @input="lineResult = null; lineConfirmed = false" /></label><label>源表规则 JSON<textarea v-model="lineRules.source" rows="12" @input="lineResult = null; lineConfirmed = false" /></label></div>
+      <button class="ghost" :disabled="busy || lineRulesVersion !== 2" @click="previewLine()">{{ lineBusy ? '预演中…' : '预演找点和源表' }}</button>
+    </section>
+    <section v-if="lineResult && chartType === 'line' && lineRulesVersion === 2" class="card line-result">
+      <h3>折线图自动核验结果</h3>
+      <p class="sub">Python 在所选子图中按颜色、形状和位置寻找标记；图像找点与源表数值分开处理。容差为 8% 相对误差与 0.05 近零下限，不随结果调整。结果不是独立盲测准确率。</p>
+      <p><strong>{{ lineResult.metric?.name }}：{{ lineResult.metric?.display }}</strong></p>
+      <p class="sub">{{ lineResult.metric?.note }}</p>
+      <div v-if="lineResult.crop_preview_data_url && lineResult.crop_size" v-crop-wipe="lineResult" class="scatter-overlay line-overlay">
+        <img :src="lineResult.crop_preview_data_url" alt="折线图裁剪及自动识别点" />
+        <svg :viewBox="`0 0 ${lineResult.crop_size[0]} ${lineResult.crop_size[1]}`" preserveAspectRatio="none" aria-label="Python 自动找到的数据点">
+          <g v-for="(point, i) in lineResult.markings" :key="i"><circle :cx="point.x" :cy="point.y" r="7" fill="none" stroke="#e11d48" stroke-width="2.5" /><text :x="point.x + 8" :y="point.y - 6" fill="#b91c1c" font-size="11">{{ point.shared ? `${point.series_count} 条线共用` : i + 1 }}</text></g>
+        </svg>
+      </div>
+      <p class="sub">红圈标出 Python 找到的点。标注“共用”的系列使用同一图像位置；靠近坐标轴的点可能存在较大的相对误差。</p>
+      <div v-if="lineResult.chart_rows?.some(row => row.shared_visible_point && row.status === 'review')" class="card">
+        <strong>疑似共用起点，请确认</strong>
+        <p class="sub">AI 判断线条可能汇聚，Python 找到同一处可见标记。确认后才会用该位置分别计算，结果仍按原容差比较。</p>
+        <label v-for="row in lineResult.chart_rows.filter(r => r.shared_visible_point && r.status === 'review')" :key="row.series + ':' + row.category" style="display:block">
+          <input v-model="lineSharedSelection" type="checkbox" :value="JSON.stringify([row.category, row.series])" />
+          {{ row.category }}：{{ row.series }} 与 {{ row.shared_visible_point.series }} 共用此位置
+        </label>
+        <button class="ghost" :disabled="!lineSharedSelection.length || lineBusy" @click="previewLine(true)">确认所选共用点并重新比较</button>
+      </div>
+      <button v-if="!lineConfirmed" class="primary" @click="lineConfirmed = true; snapshotPanel()">确认预演并生成 CSV</button>
+      <div v-if="lineConfirmed" class="candidate-actions"><button class="ghost" @click="downloadCsv(lineResult.chart_csv, 'line_chart_readings.csv')">下载图像读数 CSV</button><button class="ghost" @click="downloadCsv(lineResult.standard_csv, 'line_source_data.csv')">下载源表数据 CSV</button></div>
+      <p class="sub">源表：{{ lineResult.source_rule?.sheet }}；{{ lineResult.source_rule?.reason }}</p>
+      <div class="table-wrap"><table><thead><tr><th>横轴</th><th>系列</th><th>图像读数</th><th>源表均值</th><th>相对误差</th><th>结果</th><th>源表单元格</th></tr></thead><tbody>
+        <tr v-for="(row, i) in lineResult.comparison" :key="i" :class="{ 'line-difference': row.comparison_status !== 'matched' }"><td>{{ row.category }}</td><td>{{ row.series }}</td><td>{{ fmt(row.chart_value) }}</td><td>{{ fmt(row.value) }}</td><td>{{ row.relative_error == null ? '—' : percent(row.relative_error) }}</td><td :title="row.comparison_reason">{{ row.comparison_status === 'matched' ? '一致' : (row.comparison_status === 'different' ? '超出容差' : '未能确定') }}<span v-if="lineResult.chart_rows?.some(r => r.category === row.category && r.series === row.series && r.shared_visible_point && r.status === 'recognized')">（共用点）</span></td><td>{{ row.source_sheet }} {{ row.source_cell }}</td></tr>
+      </tbody></table></div>
+      <details v-if="lineResult.rejected_image_proposals?.length">
+        <summary>{{ lineResult.rejected_image_proposals.length }} 个未纳入比对的识图候选</summary>
+        <p class="sub">程序没有确认这些候选的像素读数，源表也没有对应数据。</p>
+        <ul><li v-for="row in lineResult.rejected_image_proposals" :key="`${row.series}:${row.category}`">{{ row.category }} · {{ row.series }} · {{ row.reason }}</li></ul>
+      </details>
+      <details><summary>查看识别规则</summary><pre class="line-rule">{{ JSON.stringify({ 图片规则: lineResult.image_rule, 源表规则: lineResult.source_rule }, null, 2) }}</pre></details>
+    </section>
+
+    <div v-if="scatterError && chartType === 'scatter'" class="err">{{ scatterError }}</div>
+    <section v-if="scatterRules && chartType === 'scatter'" ref="scatterRulesSection" class="card">
+      <h3>散点图识别规则</h3>
+      <p class="sub">请检查模型给出的绘图区和刻度，上传源表时也可检查源表列。像素坐标以所选裁剪图左上角为原点，可修改后预演。</p>
+      <p class="sub">红框应覆盖绘图区，红线应落在对应刻度上。模型的坐标可能偏移，请先核对。</p>
+      <div v-if="selectedChartRegion?.candidate?.preview_data_url && scatterCropSize && scatterImageRule.plot_box?.length === 4" v-crop-wipe="scatterRules.evidence" class="scatter-overlay">
+        <img :src="selectedChartRegion.candidate.preview_data_url" alt="所选裁剪图及坐标预览" />
+        <svg :viewBox="`0 0 ${scatterCropSize[0]} ${scatterCropSize[1]}`" preserveAspectRatio="none" aria-label="模型定位的绘图区与刻度">
+          <rect :x="scatterImageRule.plot_box[0]" :y="scatterImageRule.plot_box[1]" :width="scatterImageRule.plot_box[2]-scatterImageRule.plot_box[0]" :height="scatterImageRule.plot_box[3]-scatterImageRule.plot_box[1]" fill="none" stroke="red" stroke-width="2" />
+          <g v-for="(tick, i) in scatterImageRule.x_ticks || []" :key="`x${i}`"><line :x1="tick.pixel" :x2="tick.pixel" :y1="scatterImageRule.plot_box[3]-10" :y2="scatterImageRule.plot_box[3]+10" stroke="red" stroke-width="2" /><text :x="tick.pixel" :y="scatterImageRule.plot_box[3]-12" fill="red" font-size="12">{{ tick.value }}</text></g>
+          <g v-for="(tick, i) in scatterImageRule.y_ticks || []" :key="`y${i}`"><line :x1="scatterImageRule.plot_box[0]-10" :x2="scatterImageRule.plot_box[0]+10" :y1="tick.pixel" :y2="tick.pixel" stroke="red" stroke-width="2" /><text :x="scatterImageRule.plot_box[0]+12" :y="tick.pixel" fill="red" font-size="12">{{ tick.value }}</text></g>
+        </svg>
+      </div>
+      <div class="scatter-rules">
+        <label>图片规则 JSON<textarea v-model="scatterRules.image" rows="12" @input="generalResult = null; scatterResult = null; scatterConfirmed = false" /></label>
+        <label v-if="workbookSelected">源表规则 JSON<textarea v-model="scatterRules.source" rows="12" @input="scatterResult = null; scatterConfirmed = false" /></label>
+      </div>
+      <button v-if="workbookSelected" class="primary" :disabled="busy" @click="compareScatter">{{ scatterBusy ? '比较中…' : '确认规则并比较' }}</button>
+      <button v-else class="primary" :disabled="busy" @click="previewScatterImage">{{ scatterBusy ? '预演中…' : '确认规则并预演找点' }}</button>
+    </section>
     <section v-if="generalResult" class="card">
       <h3 v-if="chartType === 'general'">通用图 <span class="beta-tag">Beta</span></h3>
+      <h3 v-else-if="chartType === 'scatter'">散点图预演结果</h3>
       <h3 v-else>AI 通用读图结果</h3>
-      <p>图上标注由模型读取；估计值由 Python 根据点位和轴刻度换算。</p>
+      <p v-if="generalResult.chart.review_notice">{{ generalResult.chart.review_notice }}</p>
+      <img v-if="generalResult.marked_image" :src="generalResult.marked_image" alt="散点识别标记预览" style="display:block;max-width:100%;max-height:600px;object-fit:contain" />
+      <p v-else>图上标注由模型读取；估计值由 Python 根据点位和轴刻度换算。</p>
       <button class="ghost" @click="downloadCsv(generalResult.chart_csv, 'chart_readings.csv')">下载图表 CSV</button>
       <button class="ghost" @click="downloadJson(generalResult.chart, 'chart_readings.json')">下载 AI 读图 JSON</button>
       <details class="json-preview">
@@ -1607,68 +1782,6 @@ function geometryText(position, axis) {
         <div class="table-wrap"><table><thead><tr><th>类别</th><th>系列</th><th>图读值</th><th>源表值</th><th>单元格</th><th>差值</th><th>结果</th></tr></thead><tbody><tr v-for="(r, i) in generalComparison.rows" :key="i"><td>{{ r.category }}</td><td>{{ r.series || '—' }}</td><td>{{ r.image_value ?? '未知' }}</td><td>{{ r.source_value ?? '未知' }}</td><td>{{ r.source_cell || '—' }}</td><td>{{ fmt(r.difference) }}</td><td :class="r.status === '符合' ? 'general-ok' : 'general-review'">{{ r.status }}</td></tr></tbody></table></div></div>
     </section>
 
-    <div v-if="lineError && chartType === 'line'" class="err" role="alert">{{ lineError }}</div>
-    <section v-if="lineRules && chartType === 'line'" class="card">
-      <h3>折线图识别规则</h3>
-      <p v-if="lineRulesVersion !== 2" class="err" role="alert">这是旧版历史规则，请点击上方“重新生成规则”以检查图号和单位。</p>
-      <p class="sub">AI 分别生成图片与源表规则。可修改后预演，Python 根据规则找点并读取源表。</p>
-      <div class="scatter-rules"><label>图片规则 JSON<textarea v-model="lineRules.image" rows="12" @input="lineResult = null; lineConfirmed = false" /></label><label>源表规则 JSON<textarea v-model="lineRules.source" rows="12" @input="lineResult = null; lineConfirmed = false" /></label></div>
-      <button class="ghost" :disabled="busy || lineRulesVersion !== 2" @click="previewLine()">{{ lineBusy ? '预演中…' : '预演找点和源表' }}</button>
-    </section>
-    <section v-if="lineResult && chartType === 'line' && lineRulesVersion === 2" class="card line-result">
-      <h3>折线图自动核验结果</h3>
-      <p class="sub">Python 在所选子图中按颜色、形状和位置寻找标记；图像找点与源表数值分开处理。容差为 8% 相对误差与 0.05 近零下限，不随结果调整。结果不是独立盲测准确率。</p>
-      <p><strong>{{ lineResult.metric?.name }}：{{ lineResult.metric?.display }}</strong></p>
-      <p class="sub">{{ lineResult.metric?.note }}</p>
-      <div v-if="lineResult.crop_preview_data_url && lineResult.crop_size" v-crop-wipe="lineResult" class="scatter-overlay line-overlay">
-        <img :src="lineResult.crop_preview_data_url" alt="折线图裁剪及自动识别点" />
-        <svg :viewBox="`0 0 ${lineResult.crop_size[0]} ${lineResult.crop_size[1]}`" preserveAspectRatio="none" aria-label="Python 自动找到的数据点">
-          <g v-for="(point, i) in lineResult.markings" :key="i"><circle :cx="point.x" :cy="point.y" r="7" fill="none" stroke="#e11d48" stroke-width="2.5" /><text :x="point.x + 8" :y="point.y - 6" fill="#b91c1c" font-size="11">{{ point.shared ? `${point.series_count} 条线共用` : i + 1 }}</text></g>
-        </svg>
-      </div>
-      <p class="sub">红圈标出 Python 找到的点。标注“共用”的系列使用同一图像位置；靠近坐标轴的点可能存在较大的相对误差。</p>
-      <div v-if="lineResult.chart_rows?.some(row => row.shared_visible_point && row.status === 'review')" class="card">
-        <strong>疑似共用起点，请确认</strong>
-        <p class="sub">AI 判断线条可能汇聚，Python 找到同一处可见标记。确认后才会用该位置分别计算，结果仍按原容差比较。</p>
-        <label v-for="row in lineResult.chart_rows.filter(r => r.shared_visible_point && r.status === 'review')" :key="row.series + ':' + row.category" style="display:block">
-          <input v-model="lineSharedSelection" type="checkbox" :value="JSON.stringify([row.category, row.series])" />
-          {{ row.category }}：{{ row.series }} 与 {{ row.shared_visible_point.series }} 共用此位置
-        </label>
-        <button class="ghost" :disabled="!lineSharedSelection.length || lineBusy" @click="previewLine(true)">确认所选共用点并重新比较</button>
-      </div>
-      <button v-if="!lineConfirmed" class="primary" @click="lineConfirmed = true; snapshotPanel()">确认预演并生成 CSV</button>
-      <div v-if="lineConfirmed" class="candidate-actions"><button class="ghost" @click="downloadCsv(lineResult.chart_csv, 'line_chart_readings.csv')">下载图像读数 CSV</button><button class="ghost" @click="downloadCsv(lineResult.standard_csv, 'line_source_data.csv')">下载源表数据 CSV</button></div>
-      <p class="sub">源表：{{ lineResult.source_rule?.sheet }}；{{ lineResult.source_rule?.reason }}</p>
-      <div class="table-wrap"><table><thead><tr><th>横轴</th><th>系列</th><th>图像读数</th><th>源表均值</th><th>相对误差</th><th>结果</th><th>源表单元格</th></tr></thead><tbody>
-        <tr v-for="(row, i) in lineResult.comparison" :key="i" :class="{ 'line-difference': row.comparison_status !== 'matched' }"><td>{{ row.category }}</td><td>{{ row.series }}</td><td>{{ fmt(row.chart_value) }}</td><td>{{ fmt(row.value) }}</td><td>{{ row.relative_error == null ? '—' : percent(row.relative_error) }}</td><td :title="row.comparison_reason">{{ row.comparison_status === 'matched' ? '一致' : (row.comparison_status === 'different' ? '超出容差' : '未能确定') }}<span v-if="lineResult.chart_rows?.some(r => r.category === row.category && r.series === row.series && r.shared_visible_point && r.status === 'recognized')">（共用点）</span></td><td>{{ row.source_sheet }} {{ row.source_cell }}</td></tr>
-      </tbody></table></div>
-      <details v-if="lineResult.rejected_image_proposals?.length">
-        <summary>{{ lineResult.rejected_image_proposals.length }} 个未纳入比对的识图候选</summary>
-        <p class="sub">程序没有确认这些候选的像素读数，源表也没有对应数据。</p>
-        <ul><li v-for="row in lineResult.rejected_image_proposals" :key="`${row.series}:${row.category}`">{{ row.category }} · {{ row.series }} · {{ row.reason }}</li></ul>
-      </details>
-      <details><summary>查看识别规则</summary><pre class="line-rule">{{ JSON.stringify({ 图片规则: lineResult.image_rule, 源表规则: lineResult.source_rule }, null, 2) }}</pre></details>
-    </section>
-
-    <div v-if="scatterError && chartType === 'scatter'" class="err">{{ scatterError }}</div>
-    <section v-if="scatterRules && chartType === 'scatter'" class="card">
-      <h3>散点图识别规则</h3>
-      <p class="sub">请检查模型给出的绘图区、刻度和源表列。像素坐标以所选裁剪图左上角为原点，可直接修改后比较。</p>
-      <p class="sub">红框应覆盖绘图区，红线应落在对应刻度上。模型的坐标可能偏移，请先核对。</p>
-      <div v-if="selectedChartRegion?.candidate?.preview_data_url && scatterCropSize && scatterImageRule.plot_box?.length === 4" v-crop-wipe="scatterRules.evidence" class="scatter-overlay">
-        <img :src="selectedChartRegion.candidate.preview_data_url" alt="所选裁剪图及坐标预览" />
-        <svg :viewBox="`0 0 ${scatterCropSize[0]} ${scatterCropSize[1]}`" preserveAspectRatio="none" aria-label="模型定位的绘图区与刻度">
-          <rect :x="scatterImageRule.plot_box[0]" :y="scatterImageRule.plot_box[1]" :width="scatterImageRule.plot_box[2]-scatterImageRule.plot_box[0]" :height="scatterImageRule.plot_box[3]-scatterImageRule.plot_box[1]" fill="none" stroke="red" stroke-width="2" />
-          <g v-for="(tick, i) in scatterImageRule.x_ticks || []" :key="`x${i}`"><line :x1="tick.pixel" :x2="tick.pixel" :y1="scatterImageRule.plot_box[3]-10" :y2="scatterImageRule.plot_box[3]+10" stroke="red" stroke-width="2" /><text :x="tick.pixel" :y="scatterImageRule.plot_box[3]-12" fill="red" font-size="12">{{ tick.value }}</text></g>
-          <g v-for="(tick, i) in scatterImageRule.y_ticks || []" :key="`y${i}`"><line :x1="scatterImageRule.plot_box[0]-10" :x2="scatterImageRule.plot_box[0]+10" :y1="tick.pixel" :y2="tick.pixel" stroke="red" stroke-width="2" /><text :x="scatterImageRule.plot_box[0]+12" :y="tick.pixel" fill="red" font-size="12">{{ tick.value }}</text></g>
-        </svg>
-      </div>
-      <div class="scatter-rules">
-        <label>图片规则<textarea v-model="scatterRules.image" rows="12" /></label>
-        <label>源表规则<textarea v-model="scatterRules.source" rows="12" /></label>
-      </div>
-      <button class="ghost" :disabled="busy || !workbookSelected" @click="compareScatter">{{ scatterBusy ? '比较中…' : '确认规则并比较' }}</button>
-    </section>
     <section v-if="scatterResult && chartType === 'scatter'" class="card">
       <h3>散点图核验结果</h3>
       <p>加权源表位置覆盖率：{{ percent(scatterResult.weighted.source_coverage) }}</p>
@@ -2112,6 +2225,21 @@ tr.different { background: var(--fail-soft); }
 .general-hint { font-size: 13px; color: var(--primary); margin: 0; }
 .chart-type { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; font-weight: 600; }
 .chart-type select { min-width: 180px; padding: 9px 12px; border: 1px solid var(--border); border-radius: 8px; background: white; color: var(--text); }
+.paper-name { overflow-wrap: anywhere; color: var(--text-2); margin-bottom: 14px; }
+.paper-layout { display: grid; grid-template-columns: minmax(250px, 29%) minmax(0, 1fr); gap: 24px; align-items: start; }
+.paper-figures { display: grid; gap: 10px; max-height: 70vh; overflow-y: auto; padding: 2px 6px 2px 2px; }
+.paper-figure { display: grid; grid-template-columns: 36% minmax(0, 1fr); align-items: center; gap: 12px; min-width: 0; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: white; color: var(--text); text-align: left; cursor: pointer; }
+.paper-figure:hover, .paper-figure[aria-pressed="true"] { border-color: var(--primary); background: var(--surface-2); }
+.paper-figure[aria-pressed="true"] { box-shadow: inset 0 0 0 1px var(--primary); }
+.paper-figure img { width: 100%; height: 86px; object-fit: contain; }
+.paper-layout small { color: var(--text-2); overflow-wrap: anywhere; }
+.paper-figure small { display: -webkit-box; margin-top: 6px; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.paper-preview { display: grid; gap: 12px; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.paper-preview img { width: 100%; max-height: 54vh; object-fit: contain; }
+@media (max-width: 720px) {
+  .paper-layout { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .paper-figures { max-height: 32vh; }
+}
 .start-view { align-self: flex-start; min-width: 140px; }
 .candidate-more summary { cursor: pointer; color: var(--primary); }
 .candidate-actions { display: flex; flex-wrap: wrap; gap: 8px; }

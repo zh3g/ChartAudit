@@ -133,6 +133,10 @@ async function openHistoryRecord(record) {
     navigate('#/audit/' + encodeURIComponent(record.auditId || record.id.replace(/^pdf-/, '')))
     return
   }
+  if (record.type === 'paper' && route.historyId !== record.id) {
+    navigate('#/chart-upload?history=' + encodeURIComponent(record.id))
+    return
+  }
   try {
     historyRecord.value = await getHistoryRecord(record.id)
     if (!historyRecord.value?.imageBlob) throw new Error('原图文件缺失或浏览器已清理此记录')
@@ -219,7 +223,7 @@ watch(() => route.historyId, async (id) => {
             <div v-for="record in historyRecords" :key="record.id" class="history-row">
               <button class="history-item" @click="openHistoryRecord(record)">
                 <img v-if="record.image_url && record.type === 'image'" class="history-thumb" :src="record.image_url" alt="" loading="lazy" @error="$event.target.style.display = 'none'" />
-                <span v-else class="history-thumb history-placeholder"><AppIcon :name="record.type === 'pdf' ? 'pdf' : 'file'" :size="22" /></span>
+                <span v-else class="history-thumb history-placeholder"><AppIcon :name="['pdf', 'paper'].includes(record.type) ? 'pdf' : 'file'" :size="22" /></span>
                 <span class="history-text"><strong>{{ record.imageName || record.title }}</strong><small>{{ new Date(record.updatedAt).toLocaleString() }}</small></span>
               </button>
               <button class="history-delete" @click="removeHistory(record.id)" :aria-label="`删除 ${record.title} 的历史记录`">删除</button>

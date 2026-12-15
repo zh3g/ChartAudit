@@ -91,6 +91,167 @@ def read_chart_direct(image_bytes: bytes, *, chart_id="chart", provider_id=None)
         raise VLMChartReaderError("invalid_response", "模型返回的图表 JSON 无效") from exc
 
 
+
+def read_numeric_scatter(image_bytes, *, chart_id="chart", provider_id=None, image_rule=None, rules_only=False):
+    """Read sparse colored scatter points using independently calibrated axes."""
+    import cv2
+    import numpy as np
+    from .scatter_coverage import _model_json
+
+    image = cv2.imdecode(np.frombuffer(image_bytes, np.uint8), cv2.IMREAD_COLOR)
+    if image is None:
+        raise ValueError("图片无法读取")
+    h, w = image.shape[:2]
+    if image_rule is None:
+        prompt = ('识别散点图绘图区和两个线性数值轴。坐标必须使用相对于整张图的比例，范围0到1，不要返回像素。'
+                  '每轴返回所有可见刻度及其对应位置。只输出JSON：'
+                  '{"plot_box":[左,上,右,下],"x_ticks":[{"ratio":0.1,"value":0}],'
+                  '"y_ticks":[{"ratio":0.1,"value":0}],"scale":"linear"}。'
+                  '绘图区仅包括有网格和点的矩形，不包括标题或图例。看不清的刻度不要猜。')
+        raw = _model_json(prompt, image_bytes, provider_id=provider_id)
+        if raw.get('scale') != 'linear':
+            raise ValueError('当前仅支持线性散点坐标轴')
+        try:
+            box = list(map(float, raw['plot_box']))
+            if len(box) != 4 or any(not 0 <= v <= 1 for v in box):
+                raise ValueError()
+            rule = {'plot_box': [round(box[0]*w), round(box[1]*h), round(box[2]*w), round(box[3]*h)],
+                    'scale': 'linear'}
+            for key, length in [('x_ticks', w), ('y_ticks', h)]:
+                rule[key] = [{'pixel': float(t['ratio'])*length, 'value': float(t['value'])} for t in raw[key]
+                             if 0 <= float(t['ratio']) <= 1]
+        except (KeyError, TypeError, ValueError):
+            raise ValueError('模型返回的坐标轴位置无效，请重试') from None
+        # Calibrate against the actual tick-label positions. Model coordinates are
+        # approximate and may be offset after image enhancement.
+        from .chart_upload import _ocr_boxes
+        text_boxes = _ocr_boxes(image)
+        bx0, by0, bx1, by1 = rule['plot_box']
+
+        def numeric_ticks(axis):
+            found = []
+            for item in text_boxes:
+                text = item['text'].strip().replace('−', '-').replace('–', '-')
+                if not re.fullmatch(r'[+-]?\d+(?:\.\d+)?', text):
+                    continue
+                cx, cy = item['cx'], item['cy']
+                if axis == 'x':
+                    if not (by1 - .13*h <= cy <= min(h, by1 + .16*h) and bx0 - .08*w <= cx <= bx1 + .08*w):
+                        continue
+                    pixel = cx
+                else:
+                    if not (bx0 - .18*w <= cx <= bx0 + .01*w and by0 - .08*h <= cy <= by1 + .08*h):
+                        continue
+                    pixel = cy
+                found.append((float(pixel), float(text)))
+            if len(found) < 2:
+                return []
+            # Use the largest self-consistent set, excluding OCR errors and merged text.
+            best = []
+            for i, (p1, v1) in enumerate(found):
+                for p2, v2 in found[i+1:]:
+                    if abs(p2-p1) < .12 * (w if axis == 'x' else h) or v1 == v2:
+                        continue
+                    slope = (v2-v1)/(p2-p1)
+                    if (axis == 'x' and slope <= 0) or (axis == 'y' and slope == 0):
+                        continue
+                    step = abs(v2-v1)
+                    tolerance = max(step*.035, 1e-6)
+                    inliers = [(p,v) for p,v in found if abs(v-(v1+slope*(p-p1))) <= tolerance]
+                    if len(inliers) > len(best):
+                        best = inliers
+            return [{'pixel': p, 'value': v} for p,v in best] if len(best) >= 3 else []
+
+        calibrated = {axis: numeric_ticks(axis) for axis in ('x','y')}
+        for axis in ('x','y'):
+            if calibrated[axis]:
+                rule[axis+'_ticks'] = calibrated[axis]
+        rule['position_check'] = ('刻度文字辅助校准' if all(calibrated.values())
+                                  else '部分刻度未能通过文字校准，请复核坐标')
+        # Tick labels can extend past the model's approximate plot boundary.
+        if calibrated['x']:
+            xs = [t['pixel'] for t in calibrated['x']]
+            rule['plot_box'][0] = max(0, min(rule['plot_box'][0], int(min(xs))-6))
+            rule['plot_box'][2] = min(w, max(rule['plot_box'][2], int(max(xs))+8))
+        if calibrated['y']:
+            ys = [t['pixel'] for t in calibrated['y']]
+            rule['plot_box'][1] = max(0, min(rule['plot_box'][1], int(min(ys))-6))
+            rule['plot_box'][3] = min(h, max(rule['plot_box'][3], int(max(ys))+8))
+    else:
+        if not isinstance(image_rule, dict):
+            raise ValueError("图片规则必须为 JSON 对象")
+        rule = image_rule
+        from .chart_upload import _ocr_boxes
+        text_boxes = _ocr_boxes(image)
+        calibrated = {axis: True for axis in ('x', 'y')}
+    if rules_only:
+        return rule
+    x0, y0, x1, y1 = map(int, rule['plot_box'])
+    if not (0 <= x0 < x1 <= w and 0 <= y0 < y1 <= h):
+        raise ValueError("绘图区位置无效，请重试")
+    transforms = []
+    for key in ('x_ticks', 'y_ticks'):
+        ticks = rule[key]
+        pixels = np.array([float(t['pixel']) for t in ticks])
+        values = np.array([float(t['value']) for t in ticks])
+        if len(ticks) < 2 or not np.isfinite(pixels).all() or not np.isfinite(values).all() or np.ptp(pixels) < 2 or np.ptp(values) == 0:
+            raise ValueError("坐标轴刻度不足，无法可靠换算")
+        fit = np.polyfit(pixels, values, 1)
+        if np.max(np.abs(np.polyval(fit, pixels) - values)) > .03 * np.ptp(values):
+            raise ValueError("坐标轴刻度不一致，请重试")
+        transforms.append((fit, pixels.min(), pixels.max()))
+    hsv = cv2.cvtColor(image[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
+    points = []
+    hue = hsv[:,:,0]
+    saturated = (hsv[:,:,1] >= 85) & (hsv[:,:,2] >= 70)
+    for lower, upper in [(0,10), (11,24), (25,38), (39,85), (86,105), (106,135), (136,169), (170,179)]:
+      mask = (saturated & (hue >= lower) & (hue <= upper)).astype(np.uint8)
+      count, labels, stats, centers = cv2.connectedComponentsWithStats(mask, 8)
+      for i in range(1, count):
+          left, top, cw, ch, area = map(int, stats[i])
+          if area < 5 or cw < 2 or ch < 2:
+              continue
+          if cw > (x1-x0)*.12 or ch > (y1-y0)*.12:
+              continue
+          px, py = centers[i] + [x0, y0]
+          # A colored symbol immediately preceding a label is a legend swatch.
+          if any(t['x0'] >= px and t['x0'] - px < max(25, w*.075)
+                 and t['y0'] - 4 <= py <= t['y1'] + 4
+                 and re.search(r'[A-Za-z]', t['text']) for t in text_boxes):
+              continue
+          # Values outside visible tick marks require review rather than extrapolation.
+          outside = not all(calibrated.values()) and any(p < lo - (hi-lo)*.25 or p > hi + (hi-lo)*.25 for p, (_, lo, hi) in zip((px, py), transforms))
+          xval = float(np.polyval(transforms[0][0], px))
+          yval = float(np.polyval(transforms[1][0], py))
+          color = image[int(round(py)), int(round(px))]
+          points.append(dict(category=f"{xval:.4g}" if not outside else "未知", series="未确认",
+                             value=None if outside else yval, unit="", value_source="unknown" if outside else "estimated",
+                             status="review", review_reason="点位及系列待复核" if not outside else "点超出可见刻度范围",
+                             position={"x": float(px/w), "y": float(py/h)},
+                             pixel_box=[x0+left,y0+top,x0+left+cw,y0+top+ch]))
+    if not points:
+        raise ValueError("未能可靠定位彩色散点，请检查图像与坐标轴")
+    # Hue boundaries can split one anti-aliased marker into nested fragments.
+    # Keep the largest overlapping shape while retaining adjacent distinct points.
+    ranked = sorted(points, key=lambda p: (p['pixel_box'][2]-p['pixel_box'][0]) * (p['pixel_box'][3]-p['pixel_box'][1]), reverse=True)
+    unique = []
+    for point in ranked:
+        a = point['pixel_box']
+        area = max(1, (a[2]-a[0]) * (a[3]-a[1]))
+        duplicate = False
+        for prior in unique:
+            b = prior['pixel_box']
+            overlap = max(0, min(a[2],b[2])-max(a[0],b[0])) * max(0, min(a[3],b[3])-max(a[1],b[1]))
+            if overlap / area >= .65:
+                duplicate = True
+                break
+        if not duplicate:
+            unique.append(point)
+    points = unique
+    points.sort(key=lambda p: p['position']['x'])
+    return dict(chart_id=chart_id, chart_type="scatter", points=points, scatter_image_rule=rule,
+                review_notice="仅提取可辨认的彩色点，坐标为估计值，系列与遗漏点需人工复核。" + rule["position_check"])
+
 def chart_points_csv(data):
     output = io.StringIO(newline="")
     fields = ["chart_id", "chart_type", "category", "series", "value", "unit", "value_source", "confidence", "status", "x_ratio", "y_ratio"]

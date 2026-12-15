@@ -1,4 +1,0 @@
-{
-  "code": "invalid_response",
-  "error": "视觉模型读取结果未通过 schema 校验"
-}
