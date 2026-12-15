@@ -1,8 +1,0 @@
-file '片段_00.mp4'
-file '片段_01.mp4'
-file '片段_02.mp4'
-file '片段_03.mp4'
-file '片段_04.mp4'
-file '片段_05.mp4'
-file '片段_06.mp4'
-file '片尾.mp4'
