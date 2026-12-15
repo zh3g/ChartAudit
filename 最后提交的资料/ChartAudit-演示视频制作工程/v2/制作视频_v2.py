@@ -41,12 +41,12 @@ def seconds(t):
 
 header='''[Script Info]
 ScriptType: v4.00+
-PlayResX: 1600
-PlayResY: 900
+PlayResX: 1280
+PlayResY: 720
 WrapStyle: 0
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Sub,Microsoft YaHei,27,&H00FFFFFF,&H000000FF,&H00112233,&H00112233,-1,0,0,0,100,100,0,0,1,2,0,2,100,100,14,1
+Style: Sub,Microsoft YaHei,23,&H00FFFFFF,&H000000FF,&H00112233,&H00112233,-1,0,0,0,100,100,0,0,1,2,0,2,80,80,10,1
 Style: Feature,Microsoft YaHei,26,&H00FFFFFF,&H000000FF,&H00884416,&H00234A83,-1,0,0,0,100,100,0,0,3,9,0,7,25,20,40,1
 Style: Title,Microsoft YaHei,58,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,0,0,5,20,20,20,1
 Style: Link,Microsoft YaHei,44,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,5,20,20,20,1
@@ -62,11 +62,13 @@ for i,(start,end,txt) in enumerate(segments):
     inputs += ['-i',f'配音_{i:02}.mp3']
     # Most of each shot is a centered, fully visible recording. The middle of
     # selected shots moves smoothly toward the area of interest and back.
-    z="1" if i not in (3,4,5) else f"1+0.15*max(0,min(1,(on/30-2)/2,({dur}-on/30-2)/2))"
+    z="1" if i not in (3,4,5) else f"1+0.15*max(0,min(1,min((on/30-2)/2,({dur}-on/30-2)/2)))"
     x="iw/2-iw/zoom/2" if i != 3 else "iw*0.58-iw/zoom/2"
     if i==3: x="iw/2-iw/zoom/2+(iw*0.08)*(zoom-1)/0.15"
-    vf=f"scale=1280:960,zoompan=z='{z}':x='{x}':y='ih/2-ih/zoom/2':d=1:s=1104x828:fps=30,pad=1600:900:248:0:color=0x101f33,setsar=1"
-    subprocess.run(['ffmpeg','-y','-hide_banner','-loglevel','error','-threads','1','-filter_threads','1','-ss',str(start),'-t',str(dur),'-i',str(SOURCE),'-vf',vf,'-an','-c:v','libx264','-threads','2','-preset','veryfast','-crf','19',f'片段_{i:02}.mp4'],check=True)
+    vf=f"scale=960:720,zoompan=z='{z}':x='{x}':y='ih/2-ih/zoom/2':d=1:s=884x664:fps=30,pad=1280:720:198:0:color=0x101f33,setsar=1"
+    segment=pathlib.Path(f'片段_{i:02}.mp4')
+    if not segment.exists() or segment.stat().st_size < 10000:
+        subprocess.run(['ffmpeg','-y','-hide_banner','-loglevel','error','-threads','1','-filter_threads','1','-ss',str(start),'-t',str(dur),'-i',str(SOURCE),'-vf',vf,'-an','-c:v','libx264','-threads','1','-preset','ultrafast','-crf','19',str(segment)],check=True)
     spoken=float(subprocess.check_output(['ffprobe','-v','error','-show_entries','format=duration','-of','csv=p=0',f'配音_{i:02}.mp3'],text=True).strip())
     if spoken > dur-.25: raise ValueError(f'配音 {i} 时长 {spoken} 超过画面 {dur}')
     filters.append(f'[{i+1}:a]asetpts=PTS-STARTPTS,adelay={int((cursor+.15)*1000)}|{int((cursor+.15)*1000)}[a{i}]')
@@ -93,16 +95,16 @@ for i,(start,end,txt) in enumerate(segments):
     cursor+=dur
 
 # A separate, entirely black ending card, with no underlying recording.
-subprocess.run(['ffmpeg','-y','-hide_banner','-loglevel','error','-f','lavfi','-i','color=c=black:s=1600x900:r=30:d=7','-an','-c:v','libx264','-threads','2','-pix_fmt','yuv420p','片尾.mp4'],check=True)
+subprocess.run(['ffmpeg','-y','-hide_banner','-loglevel','error','-f','lavfi','-i','color=c=black:s=1280x720:r=30:d=7','-an','-c:v','libx264','-threads','1','-preset','ultrafast','-pix_fmt','yuv420p','片尾.mp4'],check=True)
 pathlib.Path('片段列表.txt').write_text(''.join(f"file '片段_{i:02}.mp4'\n" for i in range(len(segments)))+"file '片尾.mp4'\n",encoding='utf8')
 inputs=['ffmpeg','-y','-hide_banner','-loglevel','error','-filter_complex_threads','1','-f','concat','-safe','0','-i','片段列表.txt'] + sum((['-i',f'配音_{i:02}.mp3'] for i in range(len(segments))),[])
 filters.append(''.join(f'[a{i}]' for i in range(len(segments)))+f'amix=inputs={len(segments)}:duration=longest:normalize=0,apad,atrim=duration={cursor+7}[audio]')
-events += [f'Dialogue: 1,{stamp(cursor)},{stamp(cursor+7)},Title,,0,0,0,,{{\\pos(800,330)}}ChartAudit',
-           f'Dialogue: 1,{stamp(cursor)},{stamp(cursor+7)},Link,,0,0,0,,{{\\pos(800,425)}}科研图表数据核验平台',
-           f'Dialogue: 1,{stamp(cursor)},{stamp(cursor+7)},Link,,0,0,0,,{{\\pos(800,525)}}http://47.96.189.228:8872/']
+events += [f'Dialogue: 1,{stamp(cursor)},{stamp(cursor+7)},Title,,0,0,0,,{{\\pos(640,265)}}ChartAudit',
+           f'Dialogue: 1,{stamp(cursor)},{stamp(cursor+7)},Link,,0,0,0,,{{\\pos(640,340)}}科研图表数据核验平台',
+           f'Dialogue: 1,{stamp(cursor)},{stamp(cursor+7)},Link,,0,0,0,,{{\\pos(640,420)}}http://47.96.189.228:8872/']
 pathlib.Path('字幕_v2.ass').write_text(header+'\n'.join(events)+'\n',encoding='utf-8-sig')
 filters.append('[0:v]ass=字幕_v2.ass[vout]')
 pathlib.Path('滤镜_v2.txt').write_text(';'.join(filters),encoding='utf8')
 pathlib.Path('解说脚本_v2.txt').write_text('\n\n'.join(f'{i+1:02d} 录屏 {a}-{b} 秒\n{t}' for i,(a,b,t) in enumerate(segments))+'\n\n独立黑色片尾\nhttp://47.96.189.228:8872/\n',encoding='utf8')
-subprocess.run(inputs+['-filter_complex_script','滤镜_v2.txt','-map','[vout]','-map','[audio]','-c:v','libx264','-preset','veryfast','-crf','20','-pix_fmt','yuv420p','-r','30','-c:a','aac','-b:a','160k','-movflags','+faststart','ChartAudit-演示成片-v2.mp4'],check=True)
+subprocess.run(inputs+['-filter_complex_script','滤镜_v2.txt','-map','[vout]','-map','[audio]','-c:v','libx264','-threads','1','-preset','ultrafast','-crf','20','-pix_fmt','yuv420p','-r','30','-c:a','aac','-b:a','160k','-movflags','+faststart','ChartAudit-演示成片-v2.mp4'],check=True)
 print('Finished',cursor+7)
